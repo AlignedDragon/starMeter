@@ -61,7 +61,7 @@ def load(ckpt, size):
     """Model and image processor of a Mask2Former or SAM 3 checkpoint."""
     if AutoConfig.from_pretrained(ckpt).model_type.startswith("sam3"):
         model = Sam3Stars(ckpt)
-        return model.to(DEVICE).eval(), ImageProcessor(model.processor)
+        return model.to(DEVICE).eval(), ImageProcessor(model)
     processor = Mask2FormerImageProcessor.from_pretrained(ckpt)
     processor.size = {"height": size, "width": size}
     return Mask2FormerForUniversalSegmentation.from_pretrained(ckpt).to(DEVICE).eval(), processor

@@ -13,11 +13,10 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from torch.utils.checkpoint import checkpoint
-from transformers import Mask2FormerConfig, Sam3Model, Sam3Processor
+from transformers import Mask2FormerConfig, Sam3Config, Sam3Model, Sam3Processor
 from transformers.models.mask2former.modeling_mask2former import Mask2FormerLoss
 
 PROMPT = "star"      # SAM 3 does not know "nanostar"
-SIZE = 1008
 BOX_WEIGHT = 5.0
 
 
@@ -39,12 +38,13 @@ class LoRALinear(nn.Module):
 class ImageProcessor:
     """Turns PIL images into SAM 3 inputs with the call signature the dataset expects."""
 
-    def __init__(self, processor):
-        self.processor = processor
+    def __init__(self, model):
+        self.processor, self.size = model.processor, model.size
 
     def __call__(self, images, return_tensors="pt", **_):
-        pixels = self.processor(images=images, return_tensors=return_tensors)["pixel_values"]
-        return SimpleBatch(pixel_values=pixels, pixel_mask=torch.ones(len(pixels), SIZE, SIZE, dtype=torch.long))
+        size = {"height": self.size, "width": self.size}
+        pixels = self.processor(images=images, size=size, return_tensors=return_tensors)["pixel_values"]
+        return SimpleBatch(pixel_values=pixels, pixel_mask=torch.ones_like(pixels[:, 0], dtype=torch.long))
 
 
 class SimpleBatch(dict):
@@ -53,9 +53,13 @@ class SimpleBatch(dict):
 
 
 class Sam3Stars(nn.Module):
-    def __init__(self, path="facebook/sam3"):
+    """`size` is the input side in pixels; by default the one the checkpoint was trained with."""
+
+    def __init__(self, path="facebook/sam3", size=None):
         super().__init__()
-        self.sam = Sam3Model.from_pretrained(path)
+        config = Sam3Config.from_pretrained(path)
+        config.image_size = self.size = size or config.image_size
+        self.sam = Sam3Model.from_pretrained(path, config=config)
         self.processor = Sam3Processor.from_pretrained(path)
         self.sam.text_encoder.requires_grad_(False)
         text = self.processor(text=PROMPT, return_tensors="pt")
