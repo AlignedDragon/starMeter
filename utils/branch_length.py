@@ -3,7 +3,8 @@
 The method is in src/branches.py. Each arm is one straight line in its star's color, from the
 edge of the core (circle: its largest inscribed disk) to the tip. Lengths are in pixels of the --size square, as before; the CSV also gives them in
 nm when the scale bar of the image can be read (src/scale_bar.py), and the straight distance
-from the core's centre to each tip, which does not depend on where the core ends.
+from the core's centre to each tip, which does not depend on where the core ends. The column
+"doubtful" says why a length may be wrong (cut, bent, short or base; see src/branches.py).
 
 Crop matches src/dataset.py::crop_scale_bar so polygons line up after scaling.
 
@@ -59,7 +60,7 @@ def render(img_path: Path, anns: list[dict], size: int, frac: float, thickness: 
             cv2.line(base, *(tuple(round(v) for v in arm[k]) for k in ("base", "tip")), col, thickness)
             rows.append((i, *(round(arm[k], 1) for k in ("length", "width", "angle", "gap")),
                          round(star["radius"], 1), int(arm["cut"]), round(arm["reach"], 1),
-                         *((round(nm, 4), round(arm["length"] * nm, 1)) if nm else ("", ""))))
+                         *((round(nm, 4), round(arm["length"] * nm, 1)) if nm else ("", "")), arm["flag"]))
             if labels:
                 cv2.putText(base, str(round(arm["length"])), tuple(round(v) for v in arm["tip"]),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.4, col, 1, cv2.LINE_AA)
@@ -113,7 +114,7 @@ def main() -> None:
             w = _csv.writer(f)
             w.writerow(["file_name", "star_index", "branch_length_px", "branch_width_px", "angle_deg",
                         "angle_to_next_deg", "core_radius_px", "cut_by_border", "centre_to_tip_px", "nm_per_px",
-                        "branch_length_nm"])
+                        "branch_length_nm", "doubtful"])
             w.writerows(csv_rows)
         print(f"wrote {len(csv_rows)} branch measurements -> {args.csv}")
     print(f"wrote {n} branch-length overlays -> {args.out}")

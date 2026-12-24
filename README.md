@@ -69,11 +69,11 @@ Tap a star to open it, fix it, press **Done**. A star without an outline can sim
 | Fix by hand | **Paint** / **Erase** | **Paint** / **Erase** |
 | Zoom / move | wheel / drag | pinch / drag |
 
-**Hide masks** (or `H`) hides every mask, **Lengths** shows branch lengths, measured straight from the core's edge to the tip (in nm if the scale bar could be read, else in image pixels), and **All tools** brings back VIA's own icons.
+**Hide masks** (or `H`) hides every mask, **Lengths** shows branch lengths, measured straight from the core's edge to the tip (in nm if the scale bar could be read, else in image pixels; doubtful ones are orange with a "?"), and **All tools** brings back VIA's own icons.
 The project file is created if it does not exist; to start from predicted masks, make it with `utils/predictions_to_via.py`.
 Changes are saved into the project file straight away, and a backup is made at every start. Use `--lan` only on a network you trust: the traffic is not encrypted.
 
-`src/branches.py` measures the arms of a mask; `utils/branch_length.py` writes them to a CSV.
+`src/branches.py` measures the arms of a mask; `utils/branch_length.py` writes them to a CSV, with the reason in the column `doubtful` (`cut` by the image border, `bent`, `short`, or an unclear `base`).
 
 ### Future work
 - improve data augmentation

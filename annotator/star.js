@@ -406,15 +406,15 @@ function drawArms(fa, key, detailed) {
   const { x0, y0, s } = known.place, at = p => [((p[0] + 0.5) / s + x0) * fa.fscale, ((p[1] + 0.5) / s + y0) * fa.fscale];
   const { center, radius, arms: list } = known.star, nm = arms.scales[fa.d.store.file[fa.fid].fname];
   ctx.lineCap = 'round';
-  for (const [color, width] of [['#16181d', 5], ['#4fd1ff', 2.5]]) {
+  for (const [color, width, doubtful = color] of [['#16181d', 5], ['#4fd1ff', 2.5, '#ff9a3c']]) {
     ctx.strokeStyle = color; ctx.lineWidth = width * px;
     ctx.beginPath(); ctx.arc(...at(center), radius / s * fa.fscale, 0, 2 * Math.PI); ctx.stroke();
-    for (const arm of list) { ctx.beginPath(); ctx.moveTo(...at(arm.base)); ctx.lineTo(...at(arm.tip)); ctx.stroke(); }
+    for (const arm of list) { ctx.strokeStyle = arm.flag ? doubtful : color; ctx.beginPath(); ctx.moveTo(...at(arm.base)); ctx.lineTo(...at(arm.tip)); ctx.stroke(); }
   }
   if (!detailed) return;
   ctx.font = `600 ${14 * px}px system-ui, sans-serif`; ctx.lineWidth = 3 * px; ctx.lineJoin = 'round';
   for (const arm of list) {
-    const [x, y] = at(arm.tip), text = nm ? `${(arm.length / s * nm).toFixed(1)} nm` : `${Math.round(arm.length / s)} px`;
+    const [x, y] = at(arm.tip), text = (nm ? `${(arm.length / s * nm).toFixed(1)} nm` : `${Math.round(arm.length / s)} px`) + (arm.flag ? ' ?' : '');
     ctx.strokeStyle = '#16181d'; ctx.strokeText(text, x + 5 * px, y - 5 * px);
     ctx.fillStyle = '#fff'; ctx.fillText(text, x + 5 * px, y - 5 * px);
   }
