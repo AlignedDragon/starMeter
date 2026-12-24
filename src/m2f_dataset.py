@@ -18,11 +18,12 @@ almost the whole frame: A is the top-left square above the bar, B the
 bottom-right square to its right; they overlap in the center, so a centered star
 is seen in both. Every source image is enumerated as BOTH crops.
 
-The square is downscaled isotropically by the processor (no anisotropic squash).
-The processor is fed the image plus an instance segmentation map (uint16, pixel
-value == instance id, 0 = background) and an `instance_id_to_semantic_id`
-mapping every instance to class 0 (`nanostar`), and returns pixel_values,
-pixel_mask, mask_labels, class_labels.
+The square is downscaled isotropically by the processor (no anisotropic squash),
+which handles the image only. Every instance keeps its own full mask, so pixels
+where stars cross belong to both. (A single instance-id map would give them to one.)
+
+Frames that are not 4096² are bar-free composites (augment/compose.py). They get
+the matching pair of crops: the whole square and its bottom-right part.
 """
 from __future__ import annotations
 
@@ -43,6 +44,7 @@ from dataset import polygons_to_mask
 # ≈ (46, 3804, 900, 4049); A's bottom edge sits above its top, B's left edge at
 # its right, so neither contains any burned-in text. (x0, y0, x1, y1).
 BAR_FREE_CROPS = ((0, 0, 3800, 3800), (900, 900, 4096, 4096))
+COMPOSITE_CROPS = ((0, 0, 3800, 3800), (604, 604, 3800, 3800))
 
 
 def _crop_polys(seg: list[list[float]], x0: int, y0: int) -> list[list[float]]:
@@ -137,7 +139,8 @@ class Mask2FormerDataset(Dataset):
                 self.anns_by_img.setdefault(a["image_id"], []).append(a)
 
         # Enumerate every source image as BOTH script-free crops.
-        self.samples = [(info, box) for info in self.images for box in BAR_FREE_CROPS]
+        self.samples = [(info, box) for info in self.images
+                        for box in (BAR_FREE_CROPS if info["width"] == 4096 else COMPOSITE_CROPS)]
         if samples_per_epoch is None:
             self.samples_per_epoch = len(self.samples)
 
@@ -170,31 +173,20 @@ class Mask2FormerDataset(Dataset):
             # idx would recurse forever on an empty crop).
             return self.__getitem__(random.randrange(len(self.samples)))
 
-        # Build instance-segmentation map: 0 = background, 1..N = instance ids.
-        Hc, Wc = masks.shape[1:]
-        seg_map = np.zeros((Hc, Wc), dtype=np.uint16)
-        instance_id_to_semantic_id: dict[int, int] = {}
-        for i, m in enumerate(masks, start=1):
-            seg_map[m > 0] = i
-            instance_id_to_semantic_id[i] = 0  # single class: nanostar
-
-        enc = self.processor(
-            images=[img],
-            segmentation_maps=[seg_map],
-            instance_id_to_semantic_id=instance_id_to_semantic_id,
-            ignore_index=0,  # 0 = background; without this the processor looks up
-            return_tensors="pt",  # instance_id_to_semantic_id[0] and raises KeyError
-        )
+        enc = self.processor(images=[img], return_tensors="pt")
+        size = (self.size, self.size)
+        masks = np.stack([cv2.resize(m, size, interpolation=cv2.INTER_AREA) for m in masks.astype(np.float32)])
+        masks = torch.from_numpy((masks > 0.5).astype(np.float32))
         out = {
             "pixel_values": enc["pixel_values"][0],
             "pixel_mask": enc["pixel_mask"][0],
-            "mask_labels": enc["mask_labels"][0],
-            "class_labels": enc["class_labels"][0],
+            "mask_labels": masks,
+            "class_labels": torch.zeros(len(masks), dtype=torch.long),  # 0 = nanostar
         }
         if self.dn_lambda > 0:
-            # Noise the SAME masks the loss uses (processor output), so the noised
-            # copy stays aligned with mask_labels / class_labels in order and
-            # resolution. XOR flips ~dn_lambda of pixels in both directions.
+            # Noise the SAME masks the loss uses, so the noised copy stays aligned
+            # with mask_labels / class_labels in order and resolution. XOR flips
+            # ~dn_lambda of pixels in both directions.
             gt = out["mask_labels"] > 0.5
             flip = torch.rand_like(out["mask_labels"]) < self.dn_lambda
             out["dn_masks"] = (gt ^ flip).float()

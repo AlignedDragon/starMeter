@@ -7,10 +7,13 @@ checkpoint and reset the classification head to a single class (`nanostar`).
 from __future__ import annotations
 
 import argparse
+import math
+import random
 from pathlib import Path
 
+import numpy as np
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, RandomSampler
 from tqdm import tqdm
 from transformers import Mask2FormerImageProcessor
 
@@ -37,7 +40,13 @@ def main() -> None:
                     help="enable mask-denoising training (see docs/mask_denoising.md)")
     ap.add_argument("--lambda-p", type=float, default=0.2,
                     help="fraction of GT mask pixels flipped to build noised dn masks")
+    ap.add_argument("--keep-every", type=int, default=0,
+                    help="also keep a checkpoint every N epochs in <out>/epoch_<n>")
+    ap.add_argument("--decay", action="store_true", help="cosine decay of the learning rate to zero")
+    ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
+    for seed_all in (random.seed, np.random.seed, torch.manual_seed):
+        seed_all(args.seed)
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -57,22 +66,28 @@ def main() -> None:
 
     ds = Mask2FormerDataset(
         args.coco, args.images_dir, processor,
-        size=args.size, samples_per_epoch=args.samples_per_epoch,
+        size=args.size,
         dn_lambda=args.lambda_p if args.dn else 0.0,
     )
     dl = DataLoader(
-        ds, batch_size=args.batch_size, shuffle=True,
+        ds, batch_size=args.batch_size,
+        # Draw from all crops, so no image is left out when an epoch is shorter.
+        sampler=RandomSampler(ds, replacement=args.samples_per_epoch > len(ds),
+                              num_samples=args.samples_per_epoch),
         num_workers=args.num_workers, collate_fn=m2f_collate,
         pin_memory=device == "cuda",
     )
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    steps = args.epochs * len(dl)
+    schedule = torch.optim.lr_scheduler.LambdaLR(
+        opt, lambda step: (1 + math.cos(math.pi * step / steps)) / 2 if args.decay else 1.0)
 
-    def save() -> None:
+    def save(out: Path) -> None:
         # Strip the training-only dn params so the checkpoint is a plain
         # Mask2Former that m2f_pipeline.py loads unchanged.
-        args.out.mkdir(parents=True, exist_ok=True)
-        model.export_base().save_pretrained(args.out)
-        processor.save_pretrained(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        model.export_base().save_pretrained(out)
+        processor.save_pretrained(out)
 
     model.train()
     for epoch in range(args.epochs):
@@ -88,12 +103,14 @@ def main() -> None:
                           if args.dn else None),
             )
             loss = out.loss
-            opt.zero_grad(); loss.backward(); opt.step()
+            opt.zero_grad(); loss.backward(); opt.step(); schedule.step()
             total += loss.item()
             pbar.set_postfix(loss=f"{loss.item():.4f}")
         # Save after every epoch so a long unattended run that times out or
         # crashes still leaves the latest usable checkpoint in args.out.
-        save()
+        save(args.out)
+        if args.keep_every and (epoch + 1) % args.keep_every == 0:
+            save(args.out / f"epoch_{epoch + 1}")
         print(f"epoch {epoch + 1}: avg loss {total / len(dl):.4f}  (saved -> {args.out})")
 
     print(f"done -> {args.out}")

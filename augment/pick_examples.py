@@ -2,8 +2,10 @@
 
 Style references: whole images (scale bar cropped off) with sharp focus and an even
 background, shared equally between isolated, touching and crossing scenes.
-Cutouts: every complete, isolated star whose mask passed step 1, as an RGBA PNG
-(alpha = mask) with source, scale and background level in cutouts.json.
+Cutouts: every complete star whose mask passed step 1 and that is isolated or only
+touches a neighbour, as an RGBA PNG (alpha = mask) with its source and background
+level in cutouts.json. Stars near the image border or the scale bar are left out,
+because they may be cut off.
 
   python augment/pick_examples.py --data DATA --masks OUT/train.json --out OUT/step2
 """
@@ -20,6 +22,9 @@ BAR_NM = 100          # length of the burned-in scale bar
 BAR_FRAC = 0.10       # bottom band holding the bar, as in src/dataset.py
 GAP = 12              # px of clear background a star needs to count as isolated
 PAD = 40              # px kept around a cutout
+BORDER = 40           # px a cutout must stay away from the border and the scale bar
+MAX_SHARED = 0.005    # overlap / star area up to which a star "only touches"
+MAX_CONTACT = 0.10    # share of the outline that may lie against a neighbour
 CROSSING = 0.02       # overlap / star area above which two stars cross
 
 
@@ -51,11 +56,14 @@ def study(path, anns):
         alone = not (wide_count[ring > 0] > 1).any()
         touching |= not alone
         x, y, w, h = ann["bbox"]
-        inside = min(x, y) > GAP and x + w < W - GAP and y + h < side - GAP
-        if not (alone and inside and ann["qc"]["ok"]):
+        inside = min(x, y) > BORDER and x + w < W - BORDER and y + h < side - BORDER
+        shared = (count[mask > 0] > 1).mean()
+        outline = cv2.dilate(mask, np.ones((9, 9), np.uint8)) > mask
+        contact = (count[outline] > 0).mean()
+        if not (inside and ann["qc"]["ok"] and shared <= MAX_SHARED and contact <= MAX_CONTACT):
             continue
-        # Something dark in the ring means an unannotated neighbour.
-        ring = (ring > 0) & (cv2.dilate(mask, np.ones((9, 9), np.uint8)) == 0)
+        # Something dark in the ring, away from known stars, is an unannotated neighbour.
+        ring = (ring > 0) & ~outline & (mask == 0) & (wide_count < 2)
         smooth = cv2.GaussianBlur(grey, (0, 0), 4)
         if (smooth[ring] < level - 0.4 * (level - np.median(grey[mask > 0]))).mean() > 0.03:
             continue
@@ -63,7 +71,8 @@ def study(path, anns):
         x1, y1 = min(int(x + w) + PAD, W), min(int(y + h) + PAD, H)
         crop, alpha = grey[y0:y1, x0:x1], mask[y0:y1, x0:x1] * 255
         stars.append((np.dstack([crop, crop, crop, alpha]),
-                      dict(ann_id=ann["id"], source=path.name, box=[x0, y0, x1, y1], nm_per_px=BAR_NM / bar_px,
+                      dict(ann_id=ann["id"], source=path.name, isolated=bool(alone), box=[x0, y0, x1, y1],
+                           nm_per_px=BAR_NM / bar_px,
                            background=float(np.median(grey[ring])), iou=ann["qc"]["iou"])))
     contrast = [a["qc"]["contrast_after"] for a in anns if a["qc"]["contrast_after"]]
     info = dict(file=path.name, kind="crossing" if crossing else "touching" if touching else "isolated",
