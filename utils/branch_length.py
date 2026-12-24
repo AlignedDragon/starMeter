@@ -1,16 +1,8 @@
-"""Measure nanostar branch lengths by removing the star center, then linearizing
-the remaining arm skeletons -- the method in final_processing_layer.py on `main`.
+"""Measure nanostar arms: length, width, direction and the angle to the next arm.
 
-Per star:
-  1. skeletonize the mask.
-  2. line_eraser: keep only pixels with >=3 skeleton neighbours (the central hub
-     where arms meet) and SUBTRACT them from the skeleton. What remains is the set
-     of arm segments with the center cut out.
-  3. each arm becomes its own contour; approxPolyDP LINEARIZES it into straight
-     segments and arcLength gives the branch length.
-
-Lines are drawn per star in distinct colors. Branch length is reported as
-arcLength/2 (the contour wraps the thin arm, so its perimeter is ~2x the arm).
+The method is in src/branches.py. Lines are drawn per star in distinct colors along the
+middle of each arm, from the edge of the core (circle: its largest inscribed disk) to the
+outline. Lengths are in pixels of the --size square, as before.
 
 Crop matches src/dataset.py::crop_scale_bar so polygons line up after scaling.
 
@@ -24,52 +16,22 @@ from __future__ import annotations
 import argparse
 import csv as _csv
 import json
+import sys
 from pathlib import Path
 
 import cv2
 import numpy as np
 from PIL import Image
-from scipy.ndimage import binary_dilation
-from skimage.morphology import skeletonize
-
-from branch_lines import color_for, instance_mask   # reuse helpers
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "src"))
 
-
-def arm_segments(mask: np.ndarray, min_branch: float, core_radius: int):
-    """Subtract the star center from its skeleton, then linearize each arm.
-
-    Two skeleton operations (the idea from final_processing_layer.py on `main`):
-      * arms   = the COMPLETE skeleton of the mask (thin 1-px lines for every arm).
-      * center = the mask shrunk until only the core blob is left (morphological
-                 opening with a `core_radius` disk removes the thin arms but keeps
-                 the thick hub).
-    arms - center splits the skeleton into one component per arm; each is fit to a
-    straight line clipped to its extent. Returns [((x1,y1),(x2,y2), length_px), ...]
-    where length is the arm centerline length (core edge -> tip)."""
-    full = skeletonize(mask > 0)
-    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * core_radius + 1, 2 * core_radius + 1))
-    core = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k) > 0
-    core = binary_dilation(core, iterations=1)
-    arms = (full & ~core).astype(np.uint8)
-    n, labels = cv2.connectedComponents(arms, connectivity=8)
-    out = []
-    for c in range(1, n):
-        ys, xs = np.where(labels == c)
-        length = float(len(xs))                             # centerline length
-        if length < min_branch:
-            continue
-        pts = np.column_stack([xs, ys]).astype(np.float32)
-        vx, vy, x0, y0 = cv2.fitLine(pts, cv2.DIST_L2, 0, 0.01, 0.01).ravel()
-        proj = (pts[:, 0] - x0) * vx + (pts[:, 1] - y0) * vy
-        lo, hi = float(proj.min()), float(proj.max())
-        out.append(((x0 + lo * vx, y0 + lo * vy), (x0 + hi * vx, y0 + hi * vy), length))
-    return out
+from branch_lines import color_for, instance_mask   # reuse helpers
+from branches import measure
 
 
 def render(img_path: Path, anns: list[dict], size: int, frac: float, thickness: int,
-           min_area: int, dim: float, min_branch: float, core_radius: int, labels: bool):
+           min_area: int, dim: float, min_branch: float, labels: bool):
     img = Image.open(img_path).convert("RGB")
     W, H = img.size
     side = min(int(H * (1 - frac)), W)
@@ -81,14 +43,20 @@ def render(img_path: Path, anns: list[dict], size: int, frac: float, thickness: 
     rows = []
     for i, ann in enumerate(anns):
         m = instance_mask(ann.get("segmentation", []), size, sc)
-        if int(m.sum()) < min_area:
+        if int(m.sum()) < max(min_area, 1):
             continue
         col = color_for(i)
-        for (x1, y1), (x2, y2), length in arm_segments(m, min_branch, core_radius):
-            cv2.line(base, (round(x1), round(y1)), (round(x2), round(y2)), col, thickness)
-            rows.append((i, round(length, 1)))
+        star = measure(m)
+        x, y = star["center"]
+        cv2.circle(base, (round(x), round(y)), round(star["radius"]), col, 1, cv2.LINE_AA)
+        for arm in star["arms"]:
+            if arm["length"] < min_branch:
+                continue
+            cv2.polylines(base, [np.round(arm["path"]).astype(np.int32)], False, col, thickness)
+            rows.append((i, *(round(arm[k], 1) for k in ("length", "width", "angle", "gap")),
+                         round(star["radius"], 1), int(arm["cut"])))
             if labels:
-                cv2.putText(base, str(round(length)), (round(x2), round(y2)),
+                cv2.putText(base, str(round(arm["length"])), tuple(round(v) for v in arm["tip"]),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.4, col, 1, cv2.LINE_AA)
     return Image.fromarray(base), rows
 
@@ -103,9 +71,8 @@ def main() -> None:
     p.add_argument("--thickness", type=int, default=2)
     p.add_argument("--min-area", type=int, default=16)
     p.add_argument("--dim", type=float, default=0.85)
-    p.add_argument("--min-branch", type=float, default=12, help="drop arms shorter than this (px)")
-    p.add_argument("--core-radius", type=int, default=12,
-                   help="opening radius to isolate the star center (larger = bigger hub removed)")
+    p.add_argument("--min-branch", type=float, default=0, help="also drop arms shorter than this (px)")
+    p.add_argument("--core-radius", type=int, help="no longer used: the core follows from the star")
     p.add_argument("--labels", action="store_true", help="print each branch length")
     p.add_argument("--csv", type=Path, help="also write per-branch lengths to this CSV")
     p.add_argument("--num", type=int, default=8)
@@ -131,16 +98,16 @@ def main() -> None:
         if not src.exists():
             continue
         out, rows = render(src, by_img.get(im["id"], []), args.size, args.frac, args.thickness,
-                           args.min_area, args.dim, args.min_branch, args.core_radius, args.labels)
+                           args.min_area, args.dim, args.min_branch, args.labels)
         out.save(args.out / im["file_name"], quality=88)
-        for star_i, length in rows:
-            csv_rows.append((im["file_name"], star_i, length))
+        csv_rows += [(im["file_name"], *row) for row in rows]
         n += 1
 
     if args.csv:
         with args.csv.open("w", newline="") as f:
             w = _csv.writer(f)
-            w.writerow(["file_name", "star_index", "branch_length_px"])
+            w.writerow(["file_name", "star_index", "branch_length_px", "branch_width_px", "angle_deg",
+                        "angle_to_next_deg", "core_radius_px", "cut_by_border"])
             w.writerows(csv_rows)
         print(f"wrote {len(csv_rows)} branch measurements -> {args.csv}")
     print(f"wrote {n} branch-length overlays -> {args.out}")

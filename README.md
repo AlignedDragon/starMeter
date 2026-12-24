@@ -47,6 +47,32 @@ As of April 2024, the segmentation and quantitative analysis of nanostars not ov
 ### Final result obtainable after processing:
 ![image](https://github.com/user-attachments/assets/eb791378-036b-4e09-a0f3-34ce915e98c7)
 
+## Annotator
+`annotator/` is the dataset's VIA annotator with click correction, for desktop, iPad and Android.
+
+1. Encode the images once (a GPU helps; about 20 s per image on CPU), so that the browser only runs the small decoder:
+   ```
+   python annotator/encode.py --ckpt <SAM 3 checkpoint> --images-dir data/trainable --out data/encoded
+   ```
+2. Add the browser runtime: `npm install onnxruntime-web`, then copy `ort.wasm.min.js`, `ort-wasm-simd-threaded.mjs` and `ort-wasm-simd-threaded.wasm` from its `dist/` into `data/encoded/ort/`.
+3. Start it on a laptop (needs only Python) and open the printed address; leave out `--lan` if no tablet is used:
+   ```
+   python annotator/serve.py --project annotations_via.json --images data/trainable --encoded data/encoded --lan
+   ```
+
+| | Mouse | Touch |
+|---|---|---|
+| Select a star, or add to it | left click | **+ Point**, tap |
+| Remove from it | right click | **− Point**, tap |
+| Zoom / move | wheel / drag | pinch / drag |
+| Hide all masks | **Hide masks** or `H` | **Hide masks** |
+| Arm lengths and widths (image pixels) | **Branches** | **Branches** |
+
+**+** on empty background starts a new star; **New star** starts one on top of another. **Done** (Enter) keeps the edit, **Cancel** drops it.
+Changes are saved into the project file straight away, and a backup is made at every start. Use `--lan` only on a network you trust: the traffic is not encrypted.
+
+`src/branches.py` measures the arms of a mask; `utils/branch_length.py` writes them to a CSV.
+
 ### Future work
 - improve data augmentation
 
