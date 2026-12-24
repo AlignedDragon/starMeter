@@ -2,7 +2,9 @@
 
 The method is in src/branches.py. Lines are drawn per star in distinct colors along the
 middle of each arm, from the edge of the core (circle: its largest inscribed disk) to the
-outline. Lengths are in pixels of the --size square, as before.
+outline. Lengths are in pixels of the --size square, as before; the CSV also gives them in
+nm when the scale bar of the image can be read (src/scale_bar.py), and the straight distance
+from the core's centre to each tip, which does not depend on where the core ends.
 
 Crop matches src/dataset.py::crop_scale_bar so polygons line up after scaling.
 
@@ -28,6 +30,7 @@ sys.path.insert(0, str(REPO / "src"))
 
 from branch_lines import color_for, instance_mask   # reuse helpers
 from branches import measure
+from scale_bar import read as read_scale
 
 
 def render(img_path: Path, anns: list[dict], size: int, frac: float, thickness: int,
@@ -36,6 +39,8 @@ def render(img_path: Path, anns: list[dict], size: int, frac: float, thickness: 
     W, H = img.size
     side = min(int(H * (1 - frac)), W)
     sc = size / side
+    nm = read_scale(np.array(img.convert("L")))["nm_per_px"]      # of the original image, or None
+    nm = nm / sc if nm else None                                   # of the --size square
     base = np.array(img.crop((0, 0, side, side)).resize((size, size), Image.BILINEAR))
     if dim < 1.0:
         base = (base * dim).astype(np.uint8)
@@ -54,7 +59,8 @@ def render(img_path: Path, anns: list[dict], size: int, frac: float, thickness: 
                 continue
             cv2.polylines(base, [np.round(arm["path"]).astype(np.int32)], False, col, thickness)
             rows.append((i, *(round(arm[k], 1) for k in ("length", "width", "angle", "gap")),
-                         round(star["radius"], 1), int(arm["cut"])))
+                         round(star["radius"], 1), int(arm["cut"]), round(arm["reach"], 1),
+                         *((round(nm, 4), round(arm["length"] * nm, 1)) if nm else ("", ""))))
             if labels:
                 cv2.putText(base, str(round(arm["length"])), tuple(round(v) for v in arm["tip"]),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.4, col, 1, cv2.LINE_AA)
@@ -107,7 +113,8 @@ def main() -> None:
         with args.csv.open("w", newline="") as f:
             w = _csv.writer(f)
             w.writerow(["file_name", "star_index", "branch_length_px", "branch_width_px", "angle_deg",
-                        "angle_to_next_deg", "core_radius_px", "cut_by_border"])
+                        "angle_to_next_deg", "core_radius_px", "cut_by_border", "centre_to_tip_px", "nm_per_px",
+                        "branch_length_nm"])
             w.writerows(csv_rows)
         print(f"wrote {len(csv_rows)} branch measurements -> {args.csv}")
     print(f"wrote {n} branch-length overlays -> {args.out}")

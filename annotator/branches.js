@@ -1,9 +1,9 @@
 /* Core and arms of one nanostar mask; a port of src/branches.py (see there for the method).
  * starBranches(mask, width, height) -> {center, radius, arms: [{path, base, tip, length,
- * width, angle, gap, cut}]} in mask pixels as [x, y], or null for an empty mask. */
+ * width, reach, angle, gap, cut}]} in mask pixels as [x, y], or null for an empty mask. */
 "use strict";
 (function (root) {
-  const CORE = 0.7, MIN_LENGTH = 1.0, MIN_REACH = 0.3, MIN_PIECE = 0.02, WORK_SIZE = 320;
+  const CORE = 0.7, MIN_LENGTH = 1.0, MIN_REACH = 0.3, HIDDEN = 0.5, MIN_PIECE = 0.02, WORK_SIZE = 320;
   const STEPS = [[-1, 0, 1], [1, 0, 1], [0, -1, 1], [0, 1, 1],
                  [-1, -1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [1, 1, Math.SQRT2]];
 
@@ -135,14 +135,23 @@
     path = smooth(path, Math.max(1, half / 2));
     const end = path[path.length - 1];
     const keep = Math.max(path.filter((p) => dist(p, end) > half).length, Math.min(3, path.length));
-    const line = path.slice(0, keep), last = line[keep - 1];
+    const line = path.slice(0, keep), far = straight(line, half, inside);
+    return far ? line.concat([far]) : path;
+  }
+
+  // Where `line`, continued straight, leaves the mask; with `target`, where it enters that
+  // region instead. null if the line has no direction or leaves the mask before the target.
+  function straight(line, half, inside, target) {
+    const last = line[line.length - 1];
     const behind = line.find((p) => dist(p, last) <= 3 * half), d = dist(last, behind);
-    if (!d) return path;
+    if (!d) return null;
     const sx = 0.25 * (last[0] - behind[0]) / d, sy = 0.25 * (last[1] - behind[1]) / d;
     let [x, y] = last;
-    while (inside(x + sx, y + sy)) { x += sx; y += sy; }
-    line.push([x, y]);
-    return line;
+    while (inside(x + sx, y + sy)) {
+      x += sx; y += sy;
+      if (target && target(x, y)) return [x, y];
+    }
+    return target ? null : [x, y];
   }
 
   function starBranches(mask, width, height) {
@@ -172,7 +181,7 @@
     const radius = depth[center], limit = CORE * radius;
     const toDeep = distance(depth.map((d) => (d < limit ? 1 : 0)), w, h);
     const core = parts(m.map((v, i) => (v && toDeep[i] < limit ? 1 : 0)), w, h).label;
-    const known = core.map((k) => (k === core[center] ? 1 : 0));
+    const known = core.map((k) => (k === core[center] ? 1 : 0)), coreMask = known.slice();
 
     const outside = pieces > 1 ? 5 : Infinity;
     const middle = depth.map((d, i) => (m[i] ? 1 + (radius / Math.max(d, 1)) ** 2 : outside * radius ** 2));
@@ -182,6 +191,7 @@
     let fresh = [];
     known.forEach((k, i) => { if (k) fresh.push(i); });
     const inside = (x, y) => m[Math.round(y) * w + Math.round(x)];
+    const inCore = (x, y) => coreMask[Math.round(y) * w + Math.round(x)];
 
     const arms = [];
     for (let tries = 0; tries < 60 && arms.length < 30; tries++) {
@@ -200,25 +210,30 @@
             if (m[q] && !known[q] && (x - px) ** 2 + (y - py) ** 2 <= r * r) { known[q] = 1; fresh.push(q); }
           }
       });
-      const line = toOutline(path, median(half), inside);
+      let line = toOutline(path, median(half), inside);
       let length = 0;
       for (let i = 1; i < line.length; i++) length += dist(line[i], line[i - 1]);
       const n = half.length;
       const armWidth = 2 * median(half.slice(Math.floor(n / 5), Math.max(Math.floor(n * 4 / 5), 1))) - 0.5;
-      if (length >= MIN_LENGTH * armWidth) arms.push({ line, length, armWidth });
+      if (length < MIN_LENGTH * armWidth) continue;
+      // Smoothing shortened the start, and a foot may be hidden under another arm: go straight back to the core.
+      const foot = straight(line.slice().reverse(), median(half), inside, inCore);
+      if (foot && dist(foot, line[0]) <= HIDDEN * length) { length += dist(foot, line[0]); line = [foot].concat(line); }
+      arms.push({ line, length, armWidth });
     }
 
     const out = (p) => [(p[0] - 0.5) / scale + x0 - 0.5, (p[1] - 0.5) / scale + y0 - 0.5];
+    const origin = out([center % w, Math.floor(center / w)]);
     const result = arms.map(({ line, length, armWidth }) => {
       const path = line.map(out), base = path[0], tip = path[path.length - 1];
       return {
-        path, base, tip, length: length / scale, width: armWidth / scale,
+        path, base, tip, length: length / scale, width: armWidth / scale, reach: dist(tip, origin),
         angle: (Math.atan2(tip[1] - base[1], tip[0] - base[0]) * 180 / Math.PI + 360) % 360, gap: 360,
         cut: Math.min(tip[0], tip[1]) < 2 || tip[0] > width - 3 || tip[1] > height - 3,
       };
     }).sort((a, b) => a.angle - b.angle);
     result.forEach((a, i) => { a.gap = (result[(i + 1) % result.length].angle - a.angle + 360) % 360 || 360; });
-    return { center: out([center % w, Math.floor(center / w)]), radius: (radius - 0.5) / scale, arms: result };
+    return { center: origin, radius: (radius - 0.5) / scale, arms: result };
   }
 
   root.starBranches = starBranches;

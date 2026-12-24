@@ -69,7 +69,7 @@ Tap a star to open it, fix it, press **Done**. A star without an outline can sim
 | Fix by hand | **Paint** / **Erase** | **Paint** / **Erase** |
 | Zoom / move | wheel / drag | pinch / drag |
 
-**Hide masks** (or `H`) hides every mask, **Lengths** shows branch lengths, and **All tools** brings back VIA's own icons.
+**Hide masks** (or `H`) hides every mask, **Lengths** shows branch lengths from the core's edge to the tip (in nm if the scale bar could be read, else in image pixels), and **All tools** brings back VIA's own icons.
 The project file is created if it does not exist; to start from predicted masks, make it with `utils/predictions_to_via.py`.
 Changes are saved into the project file straight away, and a backup is made at every start. Use `--lan` only on a network you trust: the traffic is not encrypted.
 

@@ -17,7 +17,7 @@ const session = () => { const fa = ready(), b = va._brush; return fa && b && b.v
 
 // ---------------------------------------------------------------- toolbar
 let tool = 'plus', fresh = false, busy = false;      // fresh: the next point or stroke starts a new star
-const arms = { on: false, worker: null, known: new Map() };   // region id -> { tag, star }
+const arms = { on: false, worker: null, known: new Map(), scales: {} };   // region id -> { tag, star }
 const buttons = {}, page = document.getElementById('via_container');
 const make = (parent, tag, props) => parent.appendChild(Object.assign(document.createElement(tag), props));
 const top = page.insertBefore(Object.assign(document.createElement('div'), { id: 'star_top' }), page.firstChild);
@@ -404,7 +404,7 @@ function drawArms(fa, key, detailed) {
   const known = arms.known.get(key), ctx = fa.rshapectx, px = 1 / view.k;
   if (!known || !known.star) return;
   const { x0, y0, s } = known.place, at = p => [((p[0] + 0.5) / s + x0) * fa.fscale, ((p[1] + 0.5) / s + y0) * fa.fscale];
-  const { center, radius, arms: list } = known.star;
+  const { center, radius, arms: list } = known.star, nm = arms.scales[fa.d.store.file[fa.fid].fname];
   ctx.lineCap = 'round';
   for (const [color, width] of [['#16181d', 5], ['#4fd1ff', 2.5]]) {
     ctx.strokeStyle = color; ctx.lineWidth = width * px;
@@ -414,7 +414,7 @@ function drawArms(fa, key, detailed) {
   if (!detailed) return;
   ctx.font = `600 ${14 * px}px system-ui, sans-serif`; ctx.lineWidth = 3 * px; ctx.lineJoin = 'round';
   for (const arm of list) {
-    const [x, y] = at(arm.tip), text = `${Math.round(arm.length / s)} px`;
+    const [x, y] = at(arm.tip), text = nm ? `${(arm.length / s * nm).toFixed(1)} nm` : `${Math.round(arm.length / s)} px`;
     ctx.strokeStyle = '#16181d'; ctx.strokeText(text, x + 5 * px, y - 5 * px);
     ctx.fillStyle = '#fff'; ctx.fillText(text, x + 5 * px, y - 5 * px);
   }
@@ -655,6 +655,7 @@ const pickedFile = via.d.file_get_src;
 via.d.file_get_src = function(fid) {
   return pickedFile.call(this, fid) || (served ? encodeURIComponent(this.store.file[fid].src || this.store.file[fid].fname) : '');
 };
+fetch('encoded/scales.json').then(r => r.json()).then(scales => { arms.scales = scales; }).catch(() => {});   // without it lengths are in pixels
 fetch('project').then(r => r.ok ? r.json() : Promise.reject()).then(project => {
   served = true;
   return via.d.project_load_json(project);

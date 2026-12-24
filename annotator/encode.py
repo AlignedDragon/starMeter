@@ -7,10 +7,13 @@ combined with the image backbone of our fine-tuned checkpoint.
 
 Writes <out>/decoder.onnx and one <image stem>.bin per image: 352 float32 channel scales,
 then the 32x288x288, 64x144x144 and 256x72x72 feature maps as int8. Existing files are kept.
+scales.json holds each image's nm per pixel, read from its scale bar (null if unsure).
 """
 from __future__ import annotations
 
 import argparse
+import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +22,9 @@ from PIL import Image
 from safetensors import safe_open
 from torch import nn
 from transformers import Sam3Processor, Sam3TrackerModel
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from scale_bar import read_file
 
 SIZE = 1008
 BACKBONE = "vision_encoder.backbone."
@@ -94,6 +100,9 @@ def main() -> None:
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
+    images = sorted(p for p in args.images_dir.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".tif"))
+    (args.out / "scales.json").write_text(json.dumps({p.name: read_file(p)["nm_per_px"] for p in images}))
+
     tracker = load_tracker(args.ckpt)
     if not (args.out / "decoder.onnx").exists():
         export(tracker, args.out / "decoder.onnx")
@@ -101,7 +110,7 @@ def main() -> None:
     tracker.to(device)
     processor = Sam3Processor.from_pretrained("facebook/sam3")
     size = {"height": SIZE, "width": SIZE}
-    for path in sorted(p for p in args.images_dir.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".tif")):
+    for path in images:
         out = args.out / f"{path.stem}.bin"
         if out.exists():
             continue
