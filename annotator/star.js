@@ -1,6 +1,7 @@
 /* starMeter additions to the VIA annotator:
  *   - point tool: + and - clicks reshape a star with SAM 3 (left / right mouse button, or tap)
- *   - touch and pen input, pinch / wheel zoom, a finger-sized toolbar
+ *   - touch and pen input, pinch / wheel zoom
+ *   - a short toolbar that shows only what applies now; VIA's own icons are behind 'All tools'
  *   - one button (or H) hides every mask
  *   - arm lengths and widths, measured live (branches.js)
  *   - each image is saved to annotator/serve.py as soon as it changes
@@ -12,49 +13,63 @@ const FA = _via_file_annotator.prototype, va = via.va, stage = va.c;
 const LOW = 288, INPUT = 1008, MAX_ZOOM = 16;
 const annotator = () => va.view_mode === _VIA_VIEW_MODE.IMAGE1 && va.file_annotator[0] && va.file_annotator[0][0];
 const ready = () => { const fa = annotator(); return fa && fa.input ? fa : null; };
-const say = text => _via_util_msg_show(text);
 const session = () => { const fa = ready(), b = va._brush; return fa && b && b.vid === fa.vid ? b : null; };
 
 // ---------------------------------------------------------------- toolbar
-let tool = 'plus', fresh = false, busy = false;
+let tool = 'plus', fresh = false, busy = false;      // fresh: the next point or stroke starts a new star
 const arms = { on: false, worker: null, known: new Map() };   // region id -> { tag, star }
-const bar = document.createElement('div');
-bar.id = 'star_bar';
-new ResizeObserver(() => document.body.style.setProperty('--bar', bar.offsetHeight + 'px')).observe(bar);
-document.getElementById('via_container').appendChild(bar);
-const buttons = {};
-function button(name, text, title, run) {
-  const el = document.createElement('button');
-  el.type = 'button'; el.className = name; el.textContent = text; el.title = title;
-  el.setAttribute('aria-label', title);
+const buttons = {}, page = document.getElementById('via_container');
+const make = (parent, tag, props) => parent.appendChild(Object.assign(document.createElement(tag), props));
+const top = page.insertBefore(Object.assign(document.createElement('div'), { id: 'star_top' }), page.firstChild);
+const bar = make(page, 'div', { id: 'star_bar' });
+function button(parent, name, text, title, run) {
+  const el = buttons[name] = make(parent, 'button', { type: 'button', className: name, textContent: text, title });
   el.onclick = () => { run(); el.blur(); refresh(); };
-  bar.appendChild(el);
-  return buttons[name] = el;
 }
-const gap = () => bar.appendChild(Object.assign(document.createElement('span'), { className: 'gap' }));
-button('prev', '‹', 'Previous image', () => via.vm._on_prev_view());
-button('next', '›', 'Next image', () => via.vm._on_next_view());
-gap();
-button('plus', '+ Point', 'Add to the star (left mouse button)', () => use('plus'));
-button('minus', '− Point', 'Remove from the star (right mouse button)', () => use('minus'));
-button('brush', 'Brush', 'Paint (right mouse button erases)', () => use('brush'));
-button('erase', 'Erase', 'Erase with the brush', () => use('erase'));
-const size = document.createElement('label');
-size.innerHTML = 'Size <input type="range" min="3" max="150" value="25" aria-label="Brush size">';
+button(top, 'prev', '‹', 'Previous image', () => via.vm._on_prev_view());
+const picker = make(top, 'select', { title: 'Choose an image', onchange: () => { va.view_show(picker.value); picker.blur(); } });
+button(top, 'next', '›', 'Next image', () => via.vm._on_next_view());
+button(top, 'masks', 'Hide masks', 'Hide or show all masks (H)', () => hide(!hidden()));
+button(top, 'branches', 'Lengths', 'Show or hide branch lengths', () => { arms.on = !arms.on; ready() && ready()._creg_draw_all(); });
+button(top, 'all', 'All tools', "Show or hide VIA's own tools", () => { document.body.classList.toggle('advanced'); use('plus'); via._hook_on_browser_resize(); });
+
+const line = make(bar, 'div', { className: 'line' });
+const hint = make(line, 'span', { className: 'hint' });
+hint.setAttribute('role', 'status');
+const size = make(line, 'label', { innerHTML: 'Size <input type="range" min="3" max="150" value="25" aria-label="Brush size">' });
 size.firstElementChild.oninput = e => { va.brush_radius = +e.target.value; };
-bar.appendChild(size);
-gap();
-button('new', 'New star', 'The next + point starts a new star, even on top of another one', () => { finish(); fresh = !fresh; if (fresh) use('plus'); });
-button('undo', 'Undo', 'Undo (Ctrl+Z)', () => ready() && ready()._brush_undo());
-button('redo', 'Redo', 'Redo (Ctrl+Shift+Z)', () => ready() && ready()._brush_redo());
-button('delete', 'Delete', 'Delete the star being edited', remove);
-button('cancel', 'Cancel', 'Drop the changes to this star (Esc)', () => ready() && ready()._brush_discard());
-button('done', 'Done', 'Keep this star (Enter)', finish);
-gap();
-button('masks', 'Hide masks', 'Hide or show all masks (H)', () => hide(!hidden()));
-button('branches', 'Branches', 'Show or hide the measured arms', () => { arms.on = !arms.on; ready() && ready()._creg_draw_all(); });
-const status = bar.appendChild(Object.assign(document.createElement('span'), { id: 'star_status' }));
-status.setAttribute('role', 'status');
+const status = make(line, 'span', { id: 'star_status' });
+const idle = make(bar, 'div', { className: 'row' }), edit = make(bar, 'div', { className: 'row' });
+button(idle, 'new', 'New star', 'Start a new star, even on top of another one', () => { fresh = true; use('plus'); });
+const tools = make(edit, 'div', { className: 'tools' }), actions = make(edit, 'div', { className: 'actions' });
+button(tools, 'plus', '+ Add', 'Tap a missing part (left mouse button)', () => use('plus'));
+button(tools, 'minus', '− Remove', 'Tap a wrong part (right mouse button)', () => use('minus'));
+button(tools, 'brush', 'Paint', 'Paint by hand (right mouse button erases)', () => use('brush'));
+button(tools, 'erase', 'Erase', 'Erase by hand', () => use('erase'));
+button(actions, 'undo', 'Undo', 'Undo (Ctrl+Z)', () => ready() && ready()._brush_undo());
+button(actions, 'redo', 'Redo', 'Redo (Ctrl+Shift+Z)', () => ready() && ready()._brush_redo());
+button(actions, 'cancel', 'Cancel', 'Drop the changes to this star (Esc)', () => leave('_brush_discard'));
+button(actions, 'delete', 'Delete', 'Delete this star', remove);
+button(actions, 'done', 'Done', 'Keep this star (Enter)', () => leave('_brush_finish'));
+
+let notice = '', noticeEnds = 0;
+function say(text) {                               // a short message in place of the hint
+  notice = text; clearTimeout(noticeEnds);
+  noticeEnds = setTimeout(() => { notice = ''; refresh(); }, 4000);
+  refresh();
+}
+function advice(b) {
+  if (notice) return notice;
+  if (busy) return 'Working…';
+  if (!tool) return 'Using a VIA tool. Close All tools to go back to the stars.';
+  if (fresh || b && b.mid === null && !b.undo.length) return tool === 'brush' ? 'Paint the new star.' : 'Tap the middle of the new star.';
+  if (!b && tool === 'plus') return 'Tap a star to fix it, or tap a star that has no outline yet.';
+  return { plus: 'Tap a part that is missing.', minus: 'Tap a part that does not belong.', brush: 'Paint over what is missing.', erase: 'Rub out what does not belong.' }[tool];
+}
+function listImages() {
+  const { view, file, project } = via.d.store, n = project.vid_list.length;
+  picker.replaceChildren(...project.vid_list.map((vid, i) => new Option(`${file[view[vid].fid_list[0]].fname}  (${i + 1} of ${n})`, vid)));
+}
 
 const hidden = () => document.body.classList.contains('masks-hidden');
 function hide(on) { document.body.classList.toggle('masks-hidden', on); refresh(); }
@@ -70,29 +85,39 @@ function use(name) {
 }
 
 function refresh() {
-  const b = session();
+  const b = session(), editing = !!b || fresh || !!tool && tool !== 'plus';
   for (const name of ['plus', 'minus', 'brush', 'erase']) buttons[name].classList.toggle('on', tool === name);
-  buttons.new.classList.toggle('on', fresh);
   buttons.masks.classList.toggle('on', hidden());
-  buttons.branches.classList.toggle('on', arms.on);
   buttons.masks.textContent = hidden() ? 'Show masks' : 'Hide masks';
-  buttons.masks.setAttribute('aria-pressed', hidden());
-  size.style.display = tool === 'brush' || tool === 'erase' ? '' : 'none';
-  size.querySelector('input').value = va.brush_radius || 25;
-  for (const name of ['done', 'cancel']) buttons[name].disabled = !b;
-  buttons.delete.disabled = !b || b.mid === null;
-  buttons.undo.disabled = !b || !b.undo.length;
-  buttons.redo.disabled = !b || !b.redo.length;
+  buttons.branches.classList.toggle('on', arms.on);
+  buttons.all.classList.toggle('on', document.body.classList.contains('advanced'));
+  idle.hidden = editing; edit.hidden = !editing;
+  size.hidden = tool !== 'brush' && tool !== 'erase';
+  size.firstElementChild.value = va.brush_radius || 25;
+  hint.textContent = advice(b);
+  picker.value = va.vid;
+  for (const name of ['prev', 'next', 'done']) buttons[name].disabled = busy;
+  picker.disabled = busy;
+  buttons.minus.disabled = buttons.erase.disabled = fresh;
+  buttons.delete.disabled = !b || busy;
+  buttons.undo.disabled = !b || !b.undo.length || busy;
+  buttons.redo.disabled = !b || !b.redo.length || busy;
   const fa = ready();
   if (fa) fa._brush_redraw();
 }
 
-function finish() { const fa = ready(); if (fa && session()) { fa._brush_finish(); fa._creg_draw_all(); } }
+function leave(how) {                              // close the open star: _brush_finish keeps it, _brush_discard drops the changes
+  if (busy) return;
+  const fa = ready();
+  if (fa && session()) fa[how]();
+  fresh = false;
+  use('plus');
+}
 function remove() {
   const fa = ready(), b = session();
-  if (!b || b.mid === null) return;
-  va._brush = null;
-  fa.d.metadata_delete_bulk(b.vid, [b.mid], true);
+  if (!b || busy) return;
+  if (b.mid !== null) { va._brush = null; fa.d.metadata_delete_bulk(b.vid, [b.mid], true); }
+  leave('_brush_discard');
   say('Star deleted.');
 }
 
@@ -156,7 +181,7 @@ for (const name of ['_brush_finish', '_brush_discard', '_brush_keydown']) {
     if (busy && name !== '_brush_keydown') return;
     const used = original.call(this, e);
     if (name === '_brush_keydown') { if (tool === 'brush' || tool === 'erase') tool = va.brush_erase ? 'erase' : 'brush'; else va.brush_erase = false; }
-    else this._creg_draw_all();
+    else { this._creg_draw_all(); if (tool) use('plus'); }
     refresh();
     return used;
   };
@@ -183,14 +208,13 @@ async function click(fa, ix, iy, label) {
   let b = session();
   if (!b) {
     const mid = fresh ? null : starAt(fa, ix * fa.fscale, iy * fa.fscale);
-    if (mid !== null) { begin(fa, mid); refresh(); say('Star selected. + adds a part, − removes one, Done keeps it.'); return; }
-    if (!label) { say('Tap a star to select it, or use + to start a new one.'); return; }
+    if (mid !== null) { begin(fa, mid); refresh(); return; }
+    if (!label) { say('Tap a star first.'); return; }
     b = begin(fa, null);
   }
   busy = true;
   const before = state(b), clicks = b.clicks.concat({ x: ix, y: iy, label });
   b.clicks = clicks;
-  if (loaded !== b.name) say('Loading this image for the click tool…');
   refresh();
   const all = b.anchor ? [b.anchor, ...clicks] : clicks;
   const first = b.scratch && clicks.length === 1;
@@ -214,7 +238,7 @@ async function click(fa, ix, iy, label) {
   record(b, idx, before);
   b.logits = b.scratch ? answer.logits.map(v => Math.max(-32, Math.min(32, v))) : null;
   for (const i of idx) b.mask[i] ^= 1;
-  if (!idx.length) say('No change there. Try another point or the brush.');
+  if (!idx.length) say('No change there. Try another spot, or paint it.');
   const now = ready();
   if (now) { now._brush_render_mask_to_canvas(b); if (arms.on) now._creg_draw_all(); }
   refresh();
@@ -301,7 +325,18 @@ function thickest(b) {
 
 // ---------------------------------------------------------------- drawing
 const drawRegion = FA._creg_draw;
-FA._creg_draw = function(mid) { const b = session(); if (!b || b.mid !== mid) drawRegion.call(this, mid); };
+_VIA_BRUSH_FILL.splice(0, 3, 20, 90, 200);
+FA._creg_draw = function(mid) {
+  const b = session(), xy = this.creg[mid], ctx = this.rshapectx;
+  if (b && b.mid === mid) return;
+  if (!tool || xy[0] !== _VIA_RSHAPE.POLYGON) return drawRegion.call(this, mid);
+  ctx.save();                                      // a plain outline, faint while another star is open
+  ctx.globalAlpha = b ? 0.4 : 1;
+  ctx.strokeStyle = '#ffe600'; ctx.lineWidth = 2 / view.k; ctx.lineJoin = 'round';
+  ctx.beginPath();
+  for (let i = 1; i < xy.length; i += 2) ctx.lineTo(xy[i], xy[i + 1]);
+  ctx.closePath(); ctx.stroke(); ctx.restore();
+};
 
 FA._brush_redraw = function() {
   const ctx = this.brushctx, b = session(), px = 1 / view.k;
@@ -314,7 +349,7 @@ FA._brush_redraw = function() {
     ctx.globalAlpha = 1;
     for (const p of b.clicks || []) {
       const x = p.x * this.fscale, y = p.y * this.fscale, r = 8 * px;
-      ctx.fillStyle = p.label ? '#0a6b3d' : '#b3261e';
+      ctx.fillStyle = p.label ? '#145ac8' : '#c8500f';
       ctx.strokeStyle = '#fff';
       ctx.lineWidth = 2 * px;
       ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
@@ -379,11 +414,12 @@ function drawArms(fa, key, detailed) {
   if (!detailed) return;
   ctx.font = `600 ${14 * px}px system-ui, sans-serif`; ctx.lineWidth = 3 * px; ctx.lineJoin = 'round';
   for (const arm of list) {
-    const [x, y] = at(arm.tip), text = `${Math.round(arm.length / s)} × ${Math.round(arm.width / s)} px`;
+    const [x, y] = at(arm.tip), text = `${Math.round(arm.length / s)} px`;
     ctx.strokeStyle = '#16181d'; ctx.strokeText(text, x + 5 * px, y - 5 * px);
     ctx.fillStyle = '#fff'; ctx.fillText(text, x + 5 * px, y - 5 * px);
   }
 }
+via.d.on_event && va.on_event('view_show', 'star', () => refresh());
 const drawAll = FA._creg_draw_all;
 FA._creg_draw_all = function() {
   drawAll.call(this);
@@ -622,8 +658,8 @@ via.d.file_get_src = function(fid) {
 fetch('project').then(r => r.ok ? r.json() : Promise.reject()).then(project => {
   served = true;
   return via.d.project_load_json(project);
-}).then(() => show('Saved')).catch(() => show(served ? 'Project could not be loaded' : 'Opened without server: no point tool', true));
+}).then(() => { listImages(); refresh(); show('Saved'); }).catch(() => show(served ? 'Project could not be loaded' : 'Opened without server: no point tool', true));
 
 use('plus');
-window.star = { view, session, use, get busy() { return busy; }, get tool() { return tool; } };   // for tests
+window.star = { view, session, use, get busy() { return busy; }, get hint() { return hint.textContent; }, get tool() { return tool; } };   // for tests
 })();

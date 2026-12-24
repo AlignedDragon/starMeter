@@ -60,15 +60,16 @@ As of April 2024, the segmentation and quantitative analysis of nanostars not ov
    python annotator/serve.py --project annotations_via.json --images data/trainable --encoded data/encoded --lan
    ```
 
+Tap a star to open it, fix it, press **Done**. A star without an outline can simply be tapped; **New star** starts one on top of another.
+
 | | Mouse | Touch |
 |---|---|---|
-| Select a star, or add to it | left click | **+ Point**, tap |
-| Remove from it | right click | **− Point**, tap |
+| Add a missing part | left click | **+ Add**, tap |
+| Remove a wrong part | right click | **− Remove**, tap |
+| Fix by hand | **Paint** / **Erase** | **Paint** / **Erase** |
 | Zoom / move | wheel / drag | pinch / drag |
-| Hide all masks | **Hide masks** or `H` | **Hide masks** |
-| Arm lengths and widths (image pixels) | **Branches** | **Branches** |
 
-**+** on empty background starts a new star; **New star** starts one on top of another. **Done** (Enter) keeps the edit, **Cancel** drops it.
+**Hide masks** (or `H`) hides every mask, **Lengths** shows branch lengths, and **All tools** brings back VIA's own icons.
 Changes are saved into the project file straight away, and a backup is made at every start. Use `--lan` only on a network you trust: the traffic is not encrypted.
 
 `src/branches.py` measures the arms of a mask; `utils/branch_length.py` writes them to a CSV.
