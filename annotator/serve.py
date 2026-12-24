@@ -101,15 +101,34 @@ def save(project: Path, change: dict) -> None:
         part.replace(project)
 
 
+def new_project(images: Path) -> dict:
+    """An empty VIA3 project listing every image of a folder."""
+    names = sorted(p.name for p in images.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
+    assert names, f"no jpg or png images in {images}"
+    files = {str(i): {"fid": str(i), "fname": n, "type": 2, "loc": 1, "src": n} for i, n in enumerate(names, 1)}
+    return {
+        "project": {"pid": "__VIA_PROJECT_ID__", "rev": "__VIA_PROJECT_REV_ID__", "rev_timestamp": "__VIA_PROJECT_REV_TIMESTAMP__",
+                    "pname": images.resolve().name, "creator": "starMeter annotator", "created": int(time.time() * 1000), "vid_list": list(files)},
+        "config": {"file": {"loc_prefix": {"1": "", "2": "", "3": "", "4": ""}},
+                   "ui": {"file_content_align": "center", "file_metadata_editor_visible": True, "spatial_metadata_editor_visible": True,
+                          "spatial_region_label_attribute_id": "", "gtimeline_visible_row_count": "4"}},
+        "attribute": {"1": {"aname": "class", "anchor_id": "FILE1_Z0_XY1", "type": 3, "desc": "",
+                            "options": {"nanostar": "nanostar"}, "default_option_id": ""}},
+        "file": files, "metadata": {}, "view": {i: {"fid_list": [i]} for i in files},
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--project", type=Path, required=True, help="VIA3 project json; edited in place")
+    ap.add_argument("--project", type=Path, required=True, help="VIA3 project json, edited in place; created if missing")
     ap.add_argument("--images", type=Path, required=True)
     ap.add_argument("--encoded", type=Path, required=True, help="output folder of encode.py, with the ort/ folder in it")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--lan", action="store_true", help="also accept tablets on this network")
     args = ap.parse_args()
 
+    if not args.project.exists():
+        args.project.write_text(json.dumps(new_project(args.images)))
     shutil.copy2(args.project, args.project.with_name(f"{args.project.stem}.backup-{time.strftime('%Y%m%d-%H%M%S')}.json"))
     Handler.project, Handler.images, Handler.encoded = args.project.resolve(), args.images, args.encoded
     server = ThreadingHTTPServer(("0.0.0.0" if args.lan else "127.0.0.1", args.port), Handler)

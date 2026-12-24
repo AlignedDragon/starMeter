@@ -50,14 +50,14 @@ As of April 2024, the segmentation and quantitative analysis of nanostars not ov
 ## Annotator
 `annotator/` is the dataset's VIA annotator with click correction, for desktop, iPad and Android.
 
-1. Encode the images once (a GPU helps; about 20 s per image on CPU), so that the browser only runs the small decoder:
+1. Encode new images before annotating (a GPU helps; about 20 s per image on CPU), so that the tablet only runs the small decoder. Images already encoded are skipped:
    ```
-   python annotator/encode.py --ckpt <SAM 3 checkpoint> --images-dir data/trainable --out data/encoded
+   python annotator/encode.py --ckpt <SAM 3 checkpoint> --images-dir new_images --out new_encoded
    ```
-2. Add the browser runtime: `npm install onnxruntime-web`, then copy `ort.wasm.min.js`, `ort-wasm-simd-threaded.mjs` and `ort-wasm-simd-threaded.wasm` from its `dist/` into `data/encoded/ort/`.
+2. Add the browser runtime: `npm install onnxruntime-web`, then copy `ort.wasm.min.js`, `ort-wasm-simd-threaded.mjs` and `ort-wasm-simd-threaded.wasm` from its `dist/` into `new_encoded/ort/`.
 3. Start it on a laptop (needs only Python) and open the printed address; leave out `--lan` if no tablet is used:
    ```
-   python annotator/serve.py --project annotations_via.json --images data/trainable --encoded data/encoded --lan
+   python annotator/serve.py --project new_annotations.json --images new_images --encoded new_encoded --lan
    ```
 
 Tap a star to open it, fix it, press **Done**. A star without an outline can simply be tapped; **New star** starts one on top of another.
@@ -70,6 +70,7 @@ Tap a star to open it, fix it, press **Done**. A star without an outline can sim
 | Zoom / move | wheel / drag | pinch / drag |
 
 **Hide masks** (or `H`) hides every mask, **Lengths** shows branch lengths, and **All tools** brings back VIA's own icons.
+The project file is created if it does not exist; to start from predicted masks, make it with `utils/predictions_to_via.py`.
 Changes are saved into the project file straight away, and a backup is made at every start. Use `--lan` only on a network you trust: the traffic is not encrypted.
 
 `src/branches.py` measures the arms of a mask; `utils/branch_length.py` writes them to a CSV.
