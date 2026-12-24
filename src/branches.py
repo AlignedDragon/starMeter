@@ -6,8 +6,8 @@ Arms are then found one by one: the mask point farthest from everything explaine
 mask from the core to that tip. An arm starts at the edge of the core, or of the arm it
 grows from, and ends at the outline. All thresholds are relative to the star itself.
 
-`length` runs along the arm from the core's edge to the tip: the usual branch length, but
-it depends on where the core ends, which a mask shows poorly where arms merge. `reach` is
+`length` is the straight line from the arm's base at the core's edge to its tip: the usual
+branch length, but it depends on where the core ends, which a mask shows poorly where arms merge. `reach` is
 the straight distance from the core's centre to the tip, which does not depend on that.
 Both are in pixels; src/scale_bar.py gives the nanometres per pixel of an image.
 """
@@ -56,7 +56,7 @@ def straight(line: np.ndarray, half: float, mask: np.ndarray, target: np.ndarray
 def measure(mask: np.ndarray) -> dict | None:
     """Core and arms in pixels of `mask`, as (x, y); None for an empty mask.
 
-    {"center", "radius", "arms": [{"path", "base", "tip", "length", "width", "reach", "angle",
+    {"center", "radius", "arms": [{"base", "tip", "length", "width", "reach", "angle",
     "gap", "cut"}]}: `angle` is the direction in degrees, `gap` the angle to the next arm,
     `cut` marks arms that end at the image border. Arms are sorted by angle.
     """
@@ -111,18 +111,17 @@ def measure(mask: np.ndarray) -> dict | None:
         # Smoothing shortened the start, and a foot may be hidden under another arm: go straight back to the core.
         foot = straight(line[::-1], np.median(half), m, core)
         if foot is not None and np.linalg.norm(foot - line[0]) <= HIDDEN * length:
-            line, length = np.vstack([foot, line]), length + np.linalg.norm(foot - line[0])
-        arms.append((line, length, width))
+            line = np.vstack([foot, line])
+        arms.append((line, width))
 
     def out(p):
         return [float((p[1] - 0.5) / scale + x0 - 0.5), float((p[0] - 0.5) / scale + y0 - 0.5)]
 
     result, (middle_x, middle_y) = [], out(center)
-    for line, length, width in arms:
-        path = [out(p) for p in line]
-        (bx, by), (tx, ty) = path[0], path[-1]
+    for line, width in arms:
+        (bx, by), (tx, ty) = base, tip = out(line[0]), out(line[-1])
         cut = min(tx, ty) < 2 or tx > mask.shape[1] - 3 or ty > mask.shape[0] - 3
-        result.append(dict(path=path, base=path[0], tip=path[-1], length=float(length / scale), width=float(width / scale),
+        result.append(dict(base=base, tip=tip, length=float(np.hypot(tx - bx, ty - by)), width=float(width / scale),
                            reach=float(np.hypot(tx - middle_x, ty - middle_y)),
                            angle=float(np.degrees(np.arctan2(ty - by, tx - bx)) % 360), cut=bool(cut)))
     result.sort(key=lambda a: a["angle"])

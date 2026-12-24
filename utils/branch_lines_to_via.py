@@ -1,7 +1,7 @@
 """Export nanostar branch lines as a VIA3 project.
 
-Each arm becomes a VIA polyline (xy = [6, x1, y1, x2, y2, ...]) from the core edge to the
-tip, so you can open the project in the VGG Image Annotator and edit the lines -- drag
+Each arm becomes a VIA polyline (xy = [6, x1, y1, x2, y2]) straight from the core edge to
+the tip, so you can open the project in the VGG Image Annotator and edit the lines -- drag
 points, add or delete branches -- then re-export. Same VIA3 schema this repo already
 ingests (`file` / `view` / `metadata`).
 
@@ -19,9 +19,6 @@ import argparse
 import json
 import sys
 from pathlib import Path
-
-import cv2
-import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
@@ -69,8 +66,7 @@ def build_via3(images: list[dict], by_img: dict[int, list[dict]], size: int, fra
             for arm in (measure(m) or {"arms": []})["arms"]:
                 if arm["length"] < min_branch:
                     continue
-                line = cv2.approxPolyDP(np.array(arm["path"], np.float32), 1.0, False)
-                xy = [6] + [round(float(v) / sc, 1) for v in line.ravel()]     # 6 == polyline
+                xy = [6] + [round(float(v) / sc, 1) for v in arm["base"] + arm["tip"]]     # 6 == polyline
                 metadata[f"{fid}_{ri}"] = {"vid": fid, "flg": 0, "z": [], "xy": xy,
                                            "av": {"1": label}}
                 ri += 1

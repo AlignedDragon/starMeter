@@ -1,8 +1,7 @@
 """Measure nanostar arms: length, width, direction and the angle to the next arm.
 
-The method is in src/branches.py. Lines are drawn per star in distinct colors along the
-middle of each arm, from the edge of the core (circle: its largest inscribed disk) to the
-outline. Lengths are in pixels of the --size square, as before; the CSV also gives them in
+The method is in src/branches.py. Each arm is one straight line in its star's color, from the
+edge of the core (circle: its largest inscribed disk) to the tip. Lengths are in pixels of the --size square, as before; the CSV also gives them in
 nm when the scale bar of the image can be read (src/scale_bar.py), and the straight distance
 from the core's centre to each tip, which does not depend on where the core ends.
 
@@ -57,7 +56,7 @@ def render(img_path: Path, anns: list[dict], size: int, frac: float, thickness: 
         for arm in star["arms"]:
             if arm["length"] < min_branch:
                 continue
-            cv2.polylines(base, [np.round(arm["path"]).astype(np.int32)], False, col, thickness)
+            cv2.line(base, *(tuple(round(v) for v in arm[k]) for k in ("base", "tip")), col, thickness)
             rows.append((i, *(round(arm[k], 1) for k in ("length", "width", "angle", "gap")),
                          round(star["radius"], 1), int(arm["cut"]), round(arm["reach"], 1),
                          *((round(nm, 4), round(arm["length"] * nm, 1)) if nm else ("", ""))))

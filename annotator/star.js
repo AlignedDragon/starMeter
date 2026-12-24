@@ -409,7 +409,7 @@ function drawArms(fa, key, detailed) {
   for (const [color, width] of [['#16181d', 5], ['#4fd1ff', 2.5]]) {
     ctx.strokeStyle = color; ctx.lineWidth = width * px;
     ctx.beginPath(); ctx.arc(...at(center), radius / s * fa.fscale, 0, 2 * Math.PI); ctx.stroke();
-    for (const arm of list) { ctx.beginPath(); arm.path.forEach(p => ctx.lineTo(...at(p))); ctx.stroke(); }
+    for (const arm of list) { ctx.beginPath(); ctx.moveTo(...at(arm.base)); ctx.lineTo(...at(arm.tip)); ctx.stroke(); }
   }
   if (!detailed) return;
   ctx.font = `600 ${14 * px}px system-ui, sans-serif`; ctx.lineWidth = 3 * px; ctx.lineJoin = 'round';

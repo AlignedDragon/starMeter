@@ -1,5 +1,5 @@
 /* Core and arms of one nanostar mask; a port of src/branches.py (see there for the method).
- * starBranches(mask, width, height) -> {center, radius, arms: [{path, base, tip, length,
+ * starBranches(mask, width, height) -> {center, radius, arms: [{base, tip, length,
  * width, reach, angle, gap, cut}]} in mask pixels as [x, y], or null for an empty mask. */
 "use strict";
 (function (root) {
@@ -218,16 +218,16 @@
       if (length < MIN_LENGTH * armWidth) continue;
       // Smoothing shortened the start, and a foot may be hidden under another arm: go straight back to the core.
       const foot = straight(line.slice().reverse(), median(half), inside, inCore);
-      if (foot && dist(foot, line[0]) <= HIDDEN * length) { length += dist(foot, line[0]); line = [foot].concat(line); }
-      arms.push({ line, length, armWidth });
+      if (foot && dist(foot, line[0]) <= HIDDEN * length) line = [foot].concat(line);
+      arms.push({ line, armWidth });
     }
 
     const out = (p) => [(p[0] - 0.5) / scale + x0 - 0.5, (p[1] - 0.5) / scale + y0 - 0.5];
     const origin = out([center % w, Math.floor(center / w)]);
-    const result = arms.map(({ line, length, armWidth }) => {
-      const path = line.map(out), base = path[0], tip = path[path.length - 1];
+    const result = arms.map(({ line, armWidth }) => {
+      const base = out(line[0]), tip = out(line[line.length - 1]);
       return {
-        path, base, tip, length: length / scale, width: armWidth / scale, reach: dist(tip, origin),
+        base, tip, length: dist(base, tip), width: armWidth / scale, reach: dist(tip, origin),
         angle: (Math.atan2(tip[1] - base[1], tip[0] - base[0]) * 180 / Math.PI + 360) % 360, gap: 360,
         cut: Math.min(tip[0], tip[1]) < 2 || tip[0] > width - 3 || tip[1] > height - 3,
       };
