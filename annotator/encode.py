@@ -5,7 +5,7 @@ combined with the image backbone of our fine-tuned checkpoint.
 
   python annotator/encode.py --ckpt models/2026-12-24/seeds_real_3 --images-dir data/trainable --out data/encoded
 
-Writes <out>/decoder.onnx and one <image stem>.bin per image: 352 float32 channel scales,
+Writes <out>/decoder.onnx and one <image name>.bin per image: 352 float32 channel scales,
 then the 32x288x288, 64x144x144 and 256x72x72 feature maps as int8. Existing files are kept.
 scales.json holds each image's nm per pixel, read from its scale bar (null if unsure).
 """
@@ -14,9 +14,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-import numpy as np
 import torch
 from PIL import Image
 from safetensors import safe_open
@@ -81,17 +81,6 @@ def pack(features) -> bytes:
     return torch.cat(scales).cpu().numpy().astype("<f4").tobytes() + b"".join(maps)
 
 
-def unpack(data: bytes):
-    scales = np.frombuffer(data, "<f4", 352)
-    out, at, first = [], 352 * 4, 0
-    for channels, side in ((32, 288), (64, 144), (256, 72)):
-        n = channels * side * side
-        maps = np.frombuffer(data, np.int8, n, at).reshape(channels, side, side)
-        out.append(torch.from_numpy(maps * scales[first:first + channels, None, None])[None])
-        at, first = at + n, first + channels
-    return out
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ckpt", type=Path, required=True)
@@ -101,17 +90,23 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
 
     images = sorted(p for p in args.images_dir.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".tif"))
-    (args.out / "scales.json").write_text(json.dumps({p.name: read_file(p)["nm_per_px"] for p in images}))
+    scales_file = args.out / "scales.json"
+    scales = json.loads(scales_file.read_text()) if scales_file.exists() else {}
+    new = [p for p in images if p.name not in scales]
+    with ProcessPoolExecutor(4) as pool:
+        scales.update((p.name, scale["nm_per_px"]) for p, scale in zip(new, pool.map(read_file, new)))
+    scales_file.write_text(json.dumps(scales))
 
     tracker = load_tracker(args.ckpt)
     if not (args.out / "decoder.onnx").exists():
-        export(tracker, args.out / "decoder.onnx")
+        export(tracker, args.out / "decoder.part")
+        (args.out / "decoder.part").rename(args.out / "decoder.onnx")
     device = "cuda" if torch.cuda.is_available() else "cpu"
     tracker.to(device)
     processor = Sam3Processor.from_pretrained("facebook/sam3")
     size = {"height": SIZE, "width": SIZE}
     for path in images:
-        out = args.out / f"{path.stem}.bin"
+        out = args.out / f"{path.name}.bin"
         if out.exists():
             continue
         pixels = processor(images=[Image.open(path).convert("RGB")], size=size, return_tensors="pt")["pixel_values"]

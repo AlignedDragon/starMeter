@@ -13,6 +13,7 @@ import json
 import secrets
 import shutil
 import socket
+import sys
 import threading
 import time
 from http import HTTPStatus
@@ -21,6 +22,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "utils"))
+from predictions_to_via import build_via3
+
 PAGE = {"index.html", "star.css", "star.js", "branches.js", "branch-worker.js", "decoder-worker.js"}
 LOCK = threading.Lock()
 
@@ -30,8 +34,10 @@ class Handler(SimpleHTTPRequestHandler):
     extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".wasm": "application/wasm", ".mjs": "text/javascript"}
     project = images = encoded = None
     key = ""
+    new_key = False
 
     def allowed(self) -> bool:
+        self.new_key = False
         if not self.key:
             return True
         given = parse_qs(urlsplit(self.path).query).get("key", [""])[0]
@@ -51,21 +57,19 @@ class Handler(SimpleHTTPRequestHandler):
         target = (root / rest).resolve()
         return str(target if target.is_relative_to(root.resolve()) and target.is_file() else HERE / "missing")
 
-    def do_GET(self):
-        self.new_key = False
-        super().do_GET() if self.allowed() else self.send_error(HTTPStatus.FORBIDDEN, "Open the address printed by serve.py")
-
-    def do_HEAD(self):
-        self.new_key = False
-        super().do_HEAD() if self.allowed() else self.send_error(HTTPStatus.FORBIDDEN)
+    def send_head(self):                                       # answers both GET and HEAD
+        if self.allowed():
+            return super().send_head()
+        self.send_error(HTTPStatus.FORBIDDEN, "Open the address printed by serve.py")
 
     def do_POST(self):
-        self.new_key = False
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         if not self.allowed():
             return self.send_error(HTTPStatus.FORBIDDEN)
         if urlsplit(self.path).path != "/save":
             return self.send_error(HTTPStatus.NOT_FOUND)
+        if self.headers.get_content_type() != "application/json":  # other websites cannot send this type here
+            return self.send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
         try:
             save(self.project, json.loads(body))
         except (KeyError, TypeError, ValueError, AssertionError) as error:
@@ -74,7 +78,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
 
     def end_headers(self):
-        if getattr(self, "new_key", False):
+        if self.new_key:
             self.send_header("Set-Cookie", f"star_key={self.key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800")
         self.send_header("Cache-Control", "no-cache")              # reuse files, but check for newer ones
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")   # these two allow a multi-threaded decoder
@@ -86,16 +90,16 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def save(project: Path, change: dict) -> None:
-    """Replace the regions of one image, leaving all other images as they are on disk."""
-    vid, regions = str(change["vid"]), change["metadata"]
+    """Write the changed regions of one image and drop the deleted ones; all others stay as on disk."""
+    vid, regions, deleted = str(change["vid"]), change["metadata"], change["deleted"]
     for r in regions.values():
         assert str(r["vid"]) == vid and all(isinstance(v, (int, float)) for v in r["xy"]), "malformed region"
     with LOCK:
         data = json.loads(project.read_text())
         assert vid in data["view"], "unknown image"
-        others = {k: m for k, m in data["metadata"].items() if str(m["vid"]) != vid}
-        assert not others.keys() & regions.keys(), "region id used by another image"
-        data["metadata"] = {**others, **regions}
+        known = data["metadata"]
+        assert all(str(known[k]["vid"]) == vid for k in (*regions, *deleted) if k in known), "region id used by another image"
+        data["metadata"] = {k: m for k, m in {**known, **regions}.items() if k not in deleted}
         part = project.with_suffix(".part")
         part.write_text(json.dumps(data))
         part.replace(project)
@@ -105,17 +109,9 @@ def new_project(images: Path) -> dict:
     """An empty VIA3 project listing every image of a folder."""
     names = sorted(p.name for p in images.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
     assert names, f"no jpg or png images in {images}"
-    files = {str(i): {"fid": str(i), "fname": n, "type": 2, "loc": 1, "src": n} for i, n in enumerate(names, 1)}
-    return {
-        "project": {"pid": "__VIA_PROJECT_ID__", "rev": "__VIA_PROJECT_REV_ID__", "rev_timestamp": "__VIA_PROJECT_REV_TIMESTAMP__",
-                    "pname": images.resolve().name, "creator": "starMeter annotator", "created": int(time.time() * 1000), "vid_list": list(files)},
-        "config": {"file": {"loc_prefix": {"1": "", "2": "", "3": "", "4": ""}},
-                   "ui": {"file_content_align": "center", "file_metadata_editor_visible": True, "spatial_metadata_editor_visible": True,
-                          "spatial_region_label_attribute_id": "", "gtimeline_visible_row_count": "4"}},
-        "attribute": {"1": {"aname": "class", "anchor_id": "FILE1_Z0_XY1", "type": 3, "desc": "",
-                            "options": {"nanostar": "nanostar"}, "default_option_id": ""}},
-        "file": files, "metadata": {}, "view": {i: {"fid_list": [i]} for i in files},
-    }
+    project = build_via3([{"id": n, "file_name": n} for n in names], {}, 0, "nanostar", images.resolve().name)[0]
+    project["project"].update(creator="starMeter annotator", created=int(time.time() * 1000))
+    return project
 
 
 def main() -> None:

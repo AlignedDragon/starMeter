@@ -1,14 +1,18 @@
 // Runs SAM 3's small click decoder on stored image features, off the main thread.
-// in:  {type:'image', name}                      -> {type:'image', name} or {type:'error'}
+// in:  {type:'image', name}                      -> nothing; loads the image ahead of the first click
 //      {type:'decode', id, name, points, labels, previous|null, first}
-//                                                -> {id, logits: Float32Array(288*288)}
+//                                                -> {id, logits: Float32Array(288*288)} or {type:'error', id, message}
 importScripts('encoded/ort/ort.wasm.min.js');
 ort.env.wasm.wasmPaths = new URL('encoded/ort/', self.location.href).href;
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
 
 const LEVELS = [[32, 288], [64, 144], [256, 72]], N = 288 * 288;
 const STABLE = { delta: 0.05, least: 0.98 };     // SAM 3's own rule for trusting its single-mask answer
-const session = ort.InferenceSession.create('encoded/decoder.onnx');
+let session = null;
+function decoder() {                             // tried again after a failed download
+  session = session || ort.InferenceSession.create('encoded/decoder.onnx').catch(e => { session = null; throw e; });
+  return session;
+}
 const images = new Map();                        // name -> Promise of the feature tensors; the last three are kept
 
 function features(name) {
@@ -51,8 +55,8 @@ function choose(masks, scores, first) {
 self.onmessage = async ({ data: m }) => {
   try {
     const f = await features(m.name);
-    if (m.type === 'image') { await session; return postMessage({ type: 'image', name: m.name }); }
-    const out = await (await session).run({
+    if (m.type === 'image') return await decoder();
+    const out = await (await decoder()).run({
       f0: f[0], f1: f[1], f2: f[2],
       points: new ort.Tensor('float32', Float32Array.from(m.points), [1, 1, m.labels.length, 2]),
       labels: new ort.Tensor('int64', BigInt64Array.from(m.labels, BigInt), [1, 1, m.labels.length]),
@@ -62,6 +66,6 @@ self.onmessage = async ({ data: m }) => {
     const logits = choose(out.masks.data, out.scores.data, m.first);
     postMessage({ id: m.id, logits }, [logits.buffer]);
   } catch (e) {
-    postMessage({ type: 'error', id: m.id, name: m.name, message: String(e.message || e) });
+    postMessage({ type: 'error', id: m.id, message: String(e.message || e) });
   }
 };

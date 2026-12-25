@@ -1,6 +1,7 @@
 /* Core and arms of one nanostar mask; a port of src/branches.py (see there for the method).
- * starBranches(mask, width, height) -> {center, radius, arms: [{base, tip, length,
- * width, reach, angle, gap, cut, flag}]} in mask pixels as [x, y], or null for an empty mask.
+ * starBranches(mask, width, height, image) -> {center, radius, arms: [{base, tip, length,
+ * width, reach, angle, gap, flag}]} in mask pixels as [x, y], or null for an empty mask.
+ * image: [left, top, right, bottom] of the whole image, if the mask is a crop of it.
  * flag: "" or why the length is doubtful ("cut", "bent", "short", "base"). */
 "use strict";
 (function (root) {
@@ -163,7 +164,7 @@
     return null;
   }
 
-  function starBranches(mask, width, height) {
+  function starBranches(mask, width, height, image = [0, 0, width, height]) {
     let x0 = width, y0 = height, x1 = -1, y1 = -1;
     for (let y = 0, i = 0; y < height; y++) for (let x = 0; x < width; x++, i++) if (mask[i]) {
       if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
@@ -207,7 +208,7 @@
     const inside = (x, y) => m[Math.round(y) * w + Math.round(x)];
 
     const arms = [];
-    for (let tries = 0; tries < 60 && arms.length < 30; tries++) {
+    while (arms.length < 30) {
       spread(walk, reach, null, fresh, w, h);
       let tip = -1;
       for (let i = 0, far = 0; i < m.length; i++) if (reach[i] > far && m[i]) { tip = i; far = reach[i]; }
@@ -247,11 +248,11 @@
     const origin = out([center % w, Math.floor(center / w)]);
     const result = arms.map((arm) => {
       const base = out(arm.base), tip = out(arm.end), armWidth = arm.armWidth;
-      const cut = Math.min(tip[0], tip[1]) < 2 || tip[0] > width - 3 || tip[1] > height - 3;
+      const cut = tip[0] < image[0] + 2 || tip[1] < image[1] + 2 || tip[0] > image[2] - 3 || tip[1] > image[3] - 3;
       return {
         base, tip, length: dist(base, tip), width: armWidth / scale, reach: dist(tip, origin),
         angle: (Math.atan2(tip[1] - base[1], tip[0] - base[0]) * 180 / Math.PI + 360) % 360, gap: 360,
-        cut, flag: cut ? "cut" : arm.flag,
+        flag: cut ? "cut" : arm.flag,
       };
     }).sort((a, b) => a.angle - b.angle);
     result.forEach((a, i) => { a.gap = (result[(i + 1) % result.length].angle - a.angle + 360) % 360 || 360; });

@@ -13,11 +13,12 @@ const FA = _via_file_annotator.prototype, va = via.va, stage = va.c;
 const LOW = 288, INPUT = 1008, MAX_ZOOM = 16;
 const annotator = () => va.view_mode === _VIA_VIEW_MODE.IMAGE1 && va.file_annotator[0] && va.file_annotator[0][0];
 const ready = () => { const fa = annotator(); return fa && fa.input ? fa : null; };
+const fileName = fa => fa.d.store.file[fa.fid].fname;
 const session = () => { const fa = ready(), b = va._brush; return fa && b && b.vid === fa.vid ? b : null; };
 
 // ---------------------------------------------------------------- toolbar
 let tool = 'plus', fresh = false, busy = false;      // fresh: the next point or stroke starts a new star
-const arms = { on: false, worker: null, known: new Map(), scales: {} };   // region id -> { tag, star }
+const arms = { on: false, workers: [], known: new Map(), scales: {} };   // known: region id -> { tag, star, place }
 const buttons = {}, page = document.getElementById('via_container');
 const make = (parent, tag, props) => parent.appendChild(Object.assign(document.createElement(tag), props));
 const top = page.insertBefore(Object.assign(document.createElement('div'), { id: 'star_top' }), page.firstChild);
@@ -62,9 +63,16 @@ function advice(b) {
   if (notice) return notice;
   if (busy) return 'Working…';
   if (!tool) return 'Using a VIA tool. Close All tools to go back to the stars.';
-  if (fresh || b && b.mid === null && !b.undo.length) return tool === 'brush' ? 'Paint the new star.' : 'Tap the middle of the new star.';
+  if (b && b.split) return 'Only the biggest piece will be kept. Paint to join the pieces.';
+  const empty = b && b.mid === null && !b.undo.length;
+  if (fresh || empty) return tool === 'brush' ? 'Paint the new star.' : 'Tap the middle of the new star.';
   if (!b && tool === 'plus') return 'Tap a star to fix it, or tap a star that has no outline yet.';
-  return { plus: 'Tap a part that is missing.', minus: 'Tap a part that does not belong.', brush: 'Paint over what is missing.', erase: 'Rub out what does not belong.' }[tool];
+  return {
+    plus: 'Tap a part that is missing.',
+    minus: 'Tap a part that does not belong.',
+    brush: 'Paint over what is missing.',
+    erase: 'Rub out what does not belong.',
+  }[tool];
 }
 function listImages() {
   const { view, file, project } = via.d.store, n = project.vid_list.length;
@@ -127,8 +135,7 @@ via.cp.on_event('region_shape', 'star', (_, { shape }) => use(shape === 'BRUSH' 
 // ---------------------------------------------------------------- mask session shared by points and brush
 function begin(fa, mid) {
   const b = fa._brush_begin_session(mid);
-  Object.assign(b, { clicks: [], logits: null, scratch: b.mid === null, version: Math.random(), name: fa.d.store.file[fa.fid].fname.replace(/\.[^.]*$/, '') });
-  b.anchor = b.scratch ? null : thickest(b);
+  Object.assign(b, { clicks: [], logits: null, scratch: b.mid === null, split: false, version: Math.random(), name: fileName(fa) });
   fresh = false;
   fa._creg_draw_all();
   return b;
@@ -136,7 +143,11 @@ function begin(fa, mid) {
 
 // smallest star under the point, so a small star on top of a big one can be picked
 function starAt(fa, cx, cy) {
-  const area = xy => { let a = 0; for (let i = 1, j = xy.length - 2; i < xy.length; j = i, i += 2) a += xy[j] * xy[i + 1] - xy[i] * xy[j + 1]; return Math.abs(a); };
+  const area = xy => {
+    let sum = 0;
+    for (let i = 1, j = xy.length - 2; i < xy.length; j = i, i += 2) sum += xy[j] * xy[i + 1] - xy[i] * xy[j + 1];
+    return Math.abs(sum);
+  };
   return fa._is_point_inside_existing_regions(cx, cy)
     .filter(mid => fa.creg[mid][0] === _VIA_RSHAPE.POLYGON)
     .sort((a, b) => area(fa.creg[a]) - area(fa.creg[b]))[0] ?? null;
@@ -144,13 +155,19 @@ function starAt(fa, cx, cy) {
 
 // record a change as the list of flipped pixels: flipping them again undoes it, and once more redoes it
 function record(b, idx, before) {
-  b.version = Math.random();
   if (idx.length) b.modified = true;
   b.undo.push({ idx, state: before });
   if (b.undo.length > 40) b.undo.shift();
   b.redo = [];
 }
-const state = b => ({ clicks: b.clicks, logits: b.logits, scratch: b.scratch });
+const state = b => ({ clicks: b.clicks, logits: b.logits, scratch: b.scratch, modified: b.modified });
+function maskChanged(fa, b) {
+  b.version = Math.random();                      // makes the lengths be measured again
+  const total = b.mask.reduce((sum, v) => sum + v, 0), biggest = _via_brush_largest_component(b.mask, b.mw, b.mh);
+  b.split = total > 0 && total - biggest.size > 0.02 * total;
+  fa._brush_render_mask_to_canvas(b);
+  if (arms.on) fa._creg_draw_all();
+}
 function step(fa, from, to) {
   const b = session();
   if (busy || !b || !b[from].length) return;
@@ -158,52 +175,76 @@ function step(fa, from, to) {
   for (const i of idx) b.mask[i] ^= 1;
   b[to].push({ idx, state: state(b) });
   Object.assign(b, other);
-  b.version = Math.random();
-  fa._brush_render_mask_to_canvas(b);
-  if (arms.on) fa._creg_draw_all();
+  maskChanged(fa, b);
   refresh();
 }
 FA._brush_undo = function() { step(this, 'undo', 'redo'); };
 FA._brush_redo = function() { step(this, 'redo', 'undo'); };
 FA._brush_stroke_end = function(b) {
-  if (b.cur_idx.length) {
-    record(b, b.cur_idx, state(b));
-    b.logits = null;                              // the decoder must now start from the painted mask
-    b.scratch = false;
-    b.anchor = b.anchor || thickest(b);
-  }
   b.painting = false;
   b.last_ix = undefined;
+  if (!b.cur_idx.length) return;
+  record(b, b.cur_idx, b.before);
+  b.logits = null;                                // the decoder must now start from the painted mask
+  b.scratch = false;
+  maskChanged(this, b);
 };
-for (const name of ['_brush_finish', '_brush_discard', '_brush_keydown']) {
+for (const name of ['_brush_finish', '_brush_discard']) {
   const original = FA[name];
-  FA[name] = function(e) {
-    if (busy && name !== '_brush_keydown') return;
-    const used = original.call(this, e);
-    if (name === '_brush_keydown') { if (tool === 'brush' || tool === 'erase') tool = va.brush_erase ? 'erase' : 'brush'; else va.brush_erase = false; }
-    else { this._creg_draw_all(); if (tool) use('plus'); }
+  FA[name] = function() {
+    if (busy) return;
+    original.call(this);
+    fresh = false;
+    this._creg_draw_all();
+    if (tool) use('plus');
     refresh();
-    return used;
   };
 }
+const brushKey = FA._brush_keydown;
+FA._brush_keydown = function(e) {
+  const used = brushKey.call(this, e);
+  if (tool === 'brush' || tool === 'erase') tool = va.brush_erase ? 'erase' : 'brush';   // E switches between them
+  else va.brush_erase = false;
+  refresh();
+  return used;
+};
+
+// VIA's outline runs through the centres of the border pixels, which loses a pixel on the right and at
+// the bottom each time a star is reopened. This one joins the middles of the outer pixel edges, clockwise.
+_via_brush_trace = function(mask, w, h, start) {
+  const on = (x, y) => x >= 0 && y >= 0 && x < w && y < h && mask[y * w + x];
+  const x0 = start % w, y0 = Math.floor(start / w), outline = [];
+  let x = x0, y = y0, dx = 1, dy = 0;
+  do {
+    outline.push([x + dx / 2, y + dy / 2]);
+    x += dx; y += dy;
+    // the pixels ahead, on the left and right of the direction of travel
+    const left = on(x + (dx + dy - 1) / 2, y + (dy - dx - 1) / 2), right = on(x + (dx - dy - 1) / 2, y + (dy + dx - 1) / 2);
+    if (!right) [dx, dy] = [-dy, dx];
+    else if (left) [dx, dy] = [dy, -dx];
+  } while (x !== x0 || y !== y0);
+  return outline;
+};
 
 // ---------------------------------------------------------------- SAM 3 clicks
-let worker = null, waiting = null, loaded = '';
+let worker = null, waiting = null;
 function decoder() {
   if (worker) return worker;
   worker = new Worker('decoder-worker.js');
   worker.onmessage = ({ data }) => {
-    if (data.type === 'image') { loaded = data.name; return; }
-    if (data.id === undefined) return;            // a failed preload: reported when the user clicks
     if (waiting && data.id === waiting.id) { waiting.done(data); waiting = null; }
   };
-  worker.onerror = e => { if (waiting) { waiting.done({ type: 'error', message: e.message || 'The click tool could not start.' }); waiting = null; } worker = null; };
+  worker.onerror = e => {
+    if (waiting) waiting.done({ type: 'error', message: e.message || 'The click tool could not start.' });
+    waiting = worker = null;
+  };
   return worker;
 }
 const run = message => new Promise(done => { waiting = { id: message.id, done }; decoder().postMessage(message); });
 
+const outside = (fa, ix, iy) => ix < 0 || iy < 0 || ix >= fa.original_width || iy >= fa.original_height;
 async function click(fa, ix, iy, label) {
-  if (busy) return;
+  if (busy || outside(fa, ix, iy)) return;
   if (hidden()) hide(false);
   let b = session();
   if (!b) {
@@ -216,7 +257,7 @@ async function click(fa, ix, iy, label) {
   const before = state(b), clicks = b.clicks.concat({ x: ix, y: iy, label });
   b.clicks = clicks;
   refresh();
-  const all = b.anchor ? [b.anchor, ...clicks] : clicks;
+  const anchor = b.scratch ? null : thickest(b), all = anchor ? [anchor, ...clicks] : clicks;
   const first = b.scratch && clicks.length === 1;
   const answer = await run({
     type: 'decode', id: Date.now() + Math.random(), name: b.name, first,
@@ -232,15 +273,14 @@ async function click(fa, ix, iy, label) {
     say(answer.message);
     return refresh();
   }
-  loaded = b.name;
   const next = toMask(answer.logits, b);
-  const idx = b.scratch ? difference(b, next) : changeUnder(b, next, ix * b.s, iy * b.s);
+  const idx = b.scratch ? difference(b, next) : changeUnder(b, next, ix * b.s, iy * b.s, label);
   record(b, idx, before);
   b.logits = b.scratch ? answer.logits.map(v => Math.max(-32, Math.min(32, v))) : null;
   for (const i of idx) b.mask[i] ^= 1;
   if (!idx.length) say('No change there. Try another spot, or paint it.');
   const now = ready();
-  if (now) { now._brush_render_mask_to_canvas(b); if (arms.on) now._creg_draw_all(); }
+  if (now) maskChanged(now, b);
   refresh();
 }
 
@@ -259,17 +299,23 @@ function toLogits(b) {
   return out;
 }
 
-// decoder output -> session mask (bilinear, thresholded at 0)
+// decoder output -> session mask (bilinear, thresholded at 0); only the part around the positive cells is computed
 function toMask(low, b) {
   const out = new Uint8Array(b.mw * b.mh), at = new Int32Array(b.mw), next = new Int32Array(b.mw), part = new Float32Array(b.mw);
   for (let x = 0; x < b.mw; x++) {
     const u = Math.max(0, Math.min(LOW - 1, (x + 0.5) * LOW / b.mw - 0.5));
     at[x] = Math.floor(u); next[x] = Math.min(LOW - 1, at[x] + 1); part[x] = u - at[x];
   }
-  for (let y = 0, i = 0; y < b.mh; y++) {
+  let u0 = LOW, u1 = -1, v0 = LOW, v1 = -1;
+  for (let i = 0; i < low.length; i++) if (low[i] > 0) {
+    const u = i % LOW, v = (i - u) / LOW;
+    u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v);
+  }
+  const from = (cell, side) => Math.max(0, Math.floor((cell - 1) * side / LOW)), to = (cell, side) => Math.min(side, Math.ceil((cell + 2) * side / LOW));
+  for (let y = from(v0, b.mh); y < to(v1, b.mh); y++) {
     const v = Math.max(0, Math.min(LOW - 1, (y + 0.5) * LOW / b.mh - 0.5));
     const r0 = Math.floor(v) * LOW, r1 = Math.min(LOW - 1, Math.floor(v) + 1) * LOW, q = v - Math.floor(v);
-    for (let x = 0; x < b.mw; x++, i++) {
+    for (let x = from(u0, b.mw), i = y * b.mw + x; x < to(u1, b.mw); x++, i++) {
       const top = low[r0 + at[x]] * (1 - part[x]) + low[r0 + next[x]] * part[x];
       const low_ = low[r1 + at[x]] * (1 - part[x]) + low[r1 + next[x]] * part[x];
       if (top * (1 - q) + low_ * q > 0) out[i] = 1;
@@ -284,14 +330,15 @@ function difference(b, next) {
   return idx;
 }
 
-// When correcting a star, accept only the changed area under the click; the rest of the mask stays as it was.
-function changeUnder(b, next, mx, my) {
+// When correcting a star, accept only the area under the click that is added by + or removed by -.
+function changeUnder(b, next, mx, my, label) {
   const { mw, mh, mask } = b, reach = 20 * b.s;   // 20 image pixels
+  const wanted = i => next[i] === label && mask[i] !== label;
   let start = -1, nearest = reach * reach;
   for (let y = Math.max(0, Math.floor(my - reach)); y <= Math.min(mh - 1, my + reach); y++)
     for (let x = Math.max(0, Math.floor(mx - reach)); x <= Math.min(mw - 1, mx + reach); x++) {
       const i = y * mw + x, d = (x - mx) ** 2 + (y - my) ** 2;
-      if (d <= nearest && next[i] !== mask[i]) { nearest = d; start = i; }
+      if (d <= nearest && wanted(i)) { nearest = d; start = i; }
     }
   if (start < 0) return [];
   const seen = new Uint8Array(mask.length), idx = [start];
@@ -300,7 +347,7 @@ function changeUnder(b, next, mx, my) {
     const i = idx[k], x = i % mw;
     for (let dy = -mw; dy <= mw; dy += mw) for (let dx = -1; dx <= 1; dx++) {
       const j = i + dy + dx;
-      if (j < 0 || j >= mask.length || x + dx < 0 || x + dx >= mw || seen[j] || next[j] === mask[j]) continue;
+      if (j < 0 || j >= mask.length || x + dx < 0 || x + dx >= mw || seen[j] || !wanted(j)) continue;
       seen[j] = 1; idx.push(j);
     }
   }
@@ -367,77 +414,87 @@ FA._brush_redraw = function() {
 };
 
 // ---------------------------------------------------------------- arms
-function measure(key, tag, mask, w, h, x0, y0, s) {
+function measure(fa, key, tag, mask, w, h, x0, y0, s) {      // (x0, y0): image position of the mask's corner
   const old = arms.known.get(key);
   if (old && old.tag === tag) return;
   arms.known.set(key, { tag, star: old && old.star, place: old && old.place, next: { x0, y0, s } });
-  if (!arms.worker) {
-    arms.worker = new Worker('branch-worker.js');
-    arms.worker.onmessage = ({ data }) => {
-      const known = arms.known.get(data.key), fa = ready();
-      if (!known || known.tag !== data.tag) return;
-      known.star = data.star; known.place = known.next;
-      if (fa && arms.on) { clearTimeout(arms.redraw); arms.redraw = setTimeout(() => fa._creg_draw_all(), 60); }
-    };
-  }
-  const crop = mask();
-  arms.worker.postMessage({ key, tag, mask: crop, w, h }, [crop.buffer]);
+  const crop = mask(), image = [-x0 * s, -y0 * s, (fa.original_width - x0) * s, (fa.original_height - y0) * s];
+  armWorker(key).postMessage({ key, tag, mask: crop, w, h, image }, [crop.buffer]);
+}
+// The open star has its own worker, so it never waits for the others.
+const HELPERS = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+let turn = 0;
+function armWorker(key) {
+  const i = key === 'session' ? 0 : 1 + turn++ % HELPERS;
+  if (arms.workers[i]) return arms.workers[i];
+  const helper = arms.workers[i] = new Worker('branch-worker.js');
+  helper.onmessage = ({ data }) => {
+    const known = arms.known.get(data.key), fa = ready();
+    if (!known || known.tag !== data.tag) return;
+    known.star = data.star; known.place = known.next;
+    if (fa && arms.on) { clearTimeout(arms.redraw); arms.redraw = setTimeout(() => fa._creg_draw_all(), 60); }
+  };
+  return helper;
+}
+function forgetArms() {
+  arms.workers.forEach(helper => helper.terminate());
+  arms.workers = [];
+  arms.known.clear();
 }
 function measureRegion(fa, mid) {
-  const xy = fa.d.store.metadata[mid].xy, s = 0.5;
+  const xy = fa.d.store.metadata[mid].xy;
   if (xy[0] !== _VIA_RSHAPE.POLYGON) return;
-  let x0 = Infinity, y0 = Infinity, x1 = 0, y1 = 0;
-  for (let i = 1; i < xy.length; i += 2) { x0 = Math.min(x0, xy[i]); x1 = Math.max(x1, xy[i]); y0 = Math.min(y0, xy[i + 1]); y1 = Math.max(y1, xy[i + 1]); }
-  x0 = Math.floor(x0) - 4; y0 = Math.floor(y0) - 4;
-  const w = Math.ceil((x1 + 4 - x0) * s), h = Math.ceil((y1 + 4 - y0) * s);
-  const moved = xy.map((v, i) => i === 0 ? v : v - (i % 2 ? x0 : y0));
-  measure(mid, xy.join(), () => fa._brush_rasterize_polygon(moved, s, w, h), w, h, x0, y0, s);
+  const s = Math.min(1, _VIA_BRUSH_MASK_CAP / Math.max(fa.original_width, fa.original_height));   // as for an open star
+  const xs = xy.filter((_, i) => i % 2), ys = xy.filter((_, i) => i && i % 2 === 0);
+  const x0 = Math.floor(Math.min(...xs)) - 4, y0 = Math.floor(Math.min(...ys)) - 4;
+  const w = Math.ceil((Math.max(...xs) + 4 - x0) * s), h = Math.ceil((Math.max(...ys) + 4 - y0) * s);
+  const crop = () => fa._brush_rasterize_polygon(fa._metadata_move_xy(xy, -x0, -y0), s, w, h);
+  measure(fa, mid, xy.join(), crop, w, h, x0, y0, s);
 }
-function measureSession(b) {
-  let x0 = b.mw, y0 = b.mh, x1 = -1, y1 = -1;
-  for (let i = 0; i < b.mask.length; i++) if (b.mask[i]) { const x = i % b.mw, y = (i - x) / b.mw; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-  if (x1 < 0) return arms.known.delete('session');
-  const w = x1 - x0 + 1, h = y1 - y0 + 1;
-  measure('session', b.version, () => { const out = new Uint8Array(w * h); for (let y = 0; y < h; y++) out.set(b.mask.subarray((y + y0) * b.mw + x0, (y + y0) * b.mw + x0 + w), y * w); return out; }, w, h, x0 / b.s, y0 / b.s, b.s);
+function measureSession(fa, b) {
+  measure(fa, 'session', b.version, () => b.mask.slice(), b.mw, b.mh, 0, 0, b.s);
 }
 function drawArms(fa, key, detailed) {
   const known = arms.known.get(key), ctx = fa.rshapectx, px = 1 / view.k;
   if (!known || !known.star) return;
   const { x0, y0, s } = known.place, at = p => [((p[0] + 0.5) / s + x0) * fa.fscale, ((p[1] + 0.5) / s + y0) * fa.fscale];
-  const { center, radius, arms: list } = known.star, nm = arms.scales[fa.d.store.file[fa.fid].fname];
+  const { center, radius, arms: list } = known.star, nm = arms.scales[fileName(fa)];
   ctx.lineCap = 'round';
   for (const [color, width, doubtful = color] of [['#16181d', 5], ['#4fd1ff', 2.5, '#ff9a3c']]) {
     ctx.strokeStyle = color; ctx.lineWidth = width * px;
     ctx.beginPath(); ctx.arc(...at(center), radius / s * fa.fscale, 0, 2 * Math.PI); ctx.stroke();
-    for (const arm of list) { ctx.strokeStyle = arm.flag ? doubtful : color; ctx.beginPath(); ctx.moveTo(...at(arm.base)); ctx.lineTo(...at(arm.tip)); ctx.stroke(); }
+    for (const arm of list) {
+      ctx.strokeStyle = arm.flag ? doubtful : color;
+      ctx.beginPath(); ctx.moveTo(...at(arm.base)); ctx.lineTo(...at(arm.tip)); ctx.stroke();
+    }
   }
   if (!detailed) return;
   ctx.font = `600 ${14 * px}px system-ui, sans-serif`; ctx.lineWidth = 3 * px; ctx.lineJoin = 'round';
   for (const arm of list) {
-    const [x, y] = at(arm.tip), text = (nm ? `${(arm.length / s * nm).toFixed(1)} nm` : `${Math.round(arm.length / s)} px`) + (arm.flag ? ' ?' : '');
+    const [x, y] = at(arm.tip), length = arm.length / s;
+    const text = (nm ? `${(length * nm).toFixed(1)} nm` : `${Math.round(length)} px`) + (arm.flag ? ' ?' : '');
     ctx.strokeStyle = '#16181d'; ctx.strokeText(text, x + 5 * px, y - 5 * px);
     ctx.fillStyle = '#fff'; ctx.fillText(text, x + 5 * px, y - 5 * px);
   }
 }
-via.d.on_event && va.on_event('view_show', 'star', () => refresh());
+va.on_event('view_show', 'star', () => refresh());
 const drawAll = FA._creg_draw_all;
 FA._creg_draw_all = function() {
   drawAll.call(this);
   if (!arms.on || this !== ready()) return;
   const b = session();
   for (const mid in this.creg) if (!b || b.mid !== mid) { measureRegion(this, mid); drawArms(this, mid, view.k >= 3); }
-  if (b) { measureSession(b); drawArms(this, 'session', true); }
+  if (b) { measureSession(this, b); drawArms(this, 'session', true); }
 };
 
 const fileReady = FA._file_html_element_ready;
 FA._file_html_element_ready = function() {
   fileReady.call(this);
   if (va.view_mode !== _VIA_VIEW_MODE.IMAGE1) return;
-  if (view.vid !== this.vid) { arms.known.clear(); view.vid = this.vid; view.k = 1; view.x = view.y = 0; }
+  if (view.vid !== this.vid) { forgetArms(); view.vid = this.vid; view.k = 1; view.x = view.y = 0; }
   this.basics = Object.assign({}, this.conf);
   place(); settle();
-  const name = fid => this.d.store.file[fid].fname.replace(/\.[^.]*$/, '');
-  if (served) decoder().postMessage({ type: 'image', name: name(this.fid) });
+  if (served) decoder().postMessage({ type: 'image', name: fileName(this) });
   refresh();
 };
 
@@ -453,7 +510,8 @@ FA._tmpreg_clear = function() { clearTemporary.call(this); wipe(this.temprctx); 
 function fitCanvases(fa) {
   const w = fa.c.clientWidth, h = fa.c.clientHeight, dpr = Math.min(2, window.devicePixelRatio || 1), q = view.k * dpr;
   for (const [canvas, ctx] of [[fa.rshape_canvas, fa.rshapectx], [fa.tempr_canvas, fa.temprctx], [fa.brush_canvas, fa.brushctx]]) {
-    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+    const width = Math.round(w * dpr), height = Math.round(h * dpr);
+    if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
     Object.assign(canvas.style, { left: -view.x / view.k + 'px', top: -view.y / view.k + 'px', width: w / view.k + 'px', height: h / view.k + 'px' });
     ctx.setTransform(q, 0, 0, q, (fa.left_pad * view.k + view.x) * dpr, view.y * dpr);
   }
@@ -507,26 +565,35 @@ function local(fa, e) {                            // position on VIA's canvases
 }
 function toVia(fa, kind, e) {
   const [offsetX, offsetY] = local(fa, e);
-  fa['_rinput_mouse' + kind + '_handler']({ offsetX, offsetY, button: 0, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, stopPropagation() {}, preventDefault() {} });
+  const { shiftKey, ctrlKey, metaKey } = e;
+  fa['_rinput_mouse' + kind + '_handler']({
+    offsetX, offsetY, button: 0, shiftKey, ctrlKey, metaKey, stopPropagation() {}, preventDefault() {},
+  });
 }
-function paint(fa, b, e, starting) {
-  const [cx, cy] = local(fa, e);
-  fa.last_cx = cx; fa.last_cy = cy; fa._brush_has_cursor = true;
-  if (b) {
-    fa._brush_paint_segment(b, cx * fa.cscale, cy * fa.cscale, action.erase);
-    fa._brush_flush_dirty(b);
-  }
+function brushCursor(fa, e) {
+  [fa.last_cx, fa.last_cy] = local(fa, e);
+  fa._brush_has_cursor = true;
   fa._brush_redraw();
+}
+function paint(fa, b, e) {                         // a fast pen reports several positions per event
+  const steps = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+  for (const p of [...steps, e]) {
+    const [cx, cy] = local(fa, p);
+    fa._brush_paint_segment(b, cx * fa.cscale, cy * fa.cscale, action.erase);
+  }
+  fa._brush_flush_dirty(b);
+  brushCursor(fa, e);
 }
 function abandon(fa) {                             // a second finger landed: this was a pinch, not a stroke or a tap
   const b = session();
   if (action && action.kind === 'paint' && b) {
     for (const i of b.cur_idx) b.mask[i] ^= 1;
     b.cur_idx = []; b.painting = false;
+    Object.assign(b, b.before);
     if (action.began) va._brush = null; else fa._brush_render_mask_to_canvas(b);
     fa._creg_draw_all();
   } else if (action && action.kind === 'via') {
-    fa.user_input_pts = []; fa._tmpreg_clear(); fa._state_set(_VIA_RINPUT_STATE.IDLE);
+    fa.user_input_pts = action.points; fa._tmpreg_clear(); fa._state_set(action.state);   // keeps a half-drawn polygon
   }
   action = null; refresh();
 }
@@ -535,33 +602,44 @@ stage.addEventListener('pointerdown', e => {
   if (!inImage(e)) return;
   const fa = ready();
   touching = e.pointerType !== 'mouse';
-  if (e.pointerType === 'pen') penSeen = true;
+  if (e.pointerType === 'pen') {                   // the pen wins from a resting hand
+    penSeen = true;
+    if (pointers.size) { abandon(fa); pointers.clear(); pinch = null; }
+  } else if (action && action.pen) return;
   if (tool || touching) e.preventDefault();
   if (touching) { try { stage.setPointerCapture(e.pointerId); } catch (_) { /* pointer already gone */ } }
   else if (tool) stage.setPointerCapture(e.pointerId);
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pointers.size === 2) { abandon(fa); pinch = { ...middle(), k: view.k }; return; }
   if (pointers.size > 2 || pinch) return;
-  const start = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  const start = { id: e.pointerId, x: e.clientX, y: e.clientY, pen: e.pointerType === 'pen' };
   if (e.button === 1 || (penSeen && e.pointerType === 'touch')) action = { ...start, kind: 'pan', moved: true };  // with a pen, fingers only move the image
   else if (tool === 'plus' || tool === 'minus') action = { ...start, kind: 'point', label: e.button === 2 || tool === 'minus' ? 0 : 1 };
   else if (tool) {
     if (busy) return;
     if (hidden()) hide(false);
     fa._brush_settings();
-    let b = session(), began = !b;
-    if (!b) b = begin(fa, fresh ? null : starAt(fa, ...local(fa, e)));
+    const [cx, cy] = local(fa, e), began = !session();
+    if (began && outside(fa, cx * fa.cscale, cy * fa.cscale)) return;
+    const b = session() || begin(fa, fresh ? null : starAt(fa, cx, cy));
+    b.before = state(b);
     action = { ...start, kind: 'paint', began, erase: e.button === 2 || e.altKey || tool === 'erase' };
     fa._brush_stroke_begin(b, action.erase);
     paint(fa, b, e);
-  } else if (touching) { action = { ...start, kind: 'via' }; toVia(fa, 'move', e); toVia(fa, 'down', e); }
+  } else if (touching) {
+    action = { ...start, kind: 'via', points: fa.user_input_pts.slice(), state: fa.state_id };
+    toVia(fa, 'move', e); toVia(fa, 'down', e);
+  }
 }, true);
 
 stage.addEventListener('pointermove', e => {
   const fa = ready();
   if (!fa) return;
   const last = pointers.get(e.pointerId);
-  if (!last) { if (tool === 'brush' || tool === 'erase') { if (inImage(e)) paint(fa, null, e); } return; }
+  if (!last) {
+    if ((tool === 'brush' || tool === 'erase') && e.pointerType !== 'touch' && inImage(e)) brushCursor(fa, e);
+    return;
+  }
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pinch && pointers.size >= 2) {
     const m = middle();
@@ -571,7 +649,7 @@ stage.addEventListener('pointermove', e => {
     return;
   }
   if (!action || action.id !== e.pointerId) return;
-  if (action.kind === 'paint') { for (const p of e.getCoalescedEvents ? e.getCoalescedEvents() : []) paint(fa, session(), p); paint(fa, session(), e); }
+  if (action.kind === 'paint') { if (session()) paint(fa, session(), e); }   // Esc closes the star in mid-stroke
   else if (action.kind === 'via') toVia(fa, 'move', e);
   else {
     if (Math.hypot(e.clientX - action.x, e.clientY - action.y) > (touching ? 10 : 5)) action.moved = true;
@@ -587,7 +665,7 @@ function lift(e) {
   if (!fa || !done || done.id !== e.pointerId) return;
   if (e.type === 'pointercancel') return abandon(fa);
   action = null;
-  if (done.kind === 'paint') { const b = session(); if (b) { fa._brush_stroke_end(b); if (arms.on) fa._creg_draw_all(); } }
+  if (done.kind === 'paint') { if (session()) fa._brush_stroke_end(session()); }
   else if (done.kind === 'via') toVia(fa, 'up', e);
   else if (done.kind === 'point' && !done.moved) { const [cx, cy] = local(fa, e); click(fa, cx * fa.cscale, cy * fa.cscale, done.label); }
   refresh();
@@ -620,11 +698,16 @@ via._hook_on_browser_resize = () => {
 };
 
 // ---------------------------------------------------------------- saving to annotator/serve.py, one image at a time
-let served = false, saving = false;
-const changed = new Set();
+// served: images and features come from serve.py; keeps: changes go into its project file
+let served = false, keeps = false, saving = false;
+const changed = new Set(), onDisk = {};            // onDisk: image id -> { region id: JSON } as last loaded or saved
+function regions(vid) {
+  const ids = via.d.cache.mid_list[vid] || [];
+  return Object.fromEntries(ids.map(mid => [mid, JSON.stringify(via.d.store.metadata[mid])]));
+}
 function show(text, bad) { status.textContent = text; status.classList.toggle('bad', !!bad); }
-function touched(_, { vid }) { if (served && vid !== undefined) { changed.add(String(vid)); save(); } }
-for (const event of ['metadata_add', 'metadata_update', 'metadata_delete', 'metadata_delete_bulk', 'metadata_update_bulk', 'metadata_add_bulk'])
+function touched(_, { vid }) { if (keeps) { changed.add(String(vid)); save(); } }
+for (const event of ['metadata_add', 'metadata_update', 'metadata_delete', 'metadata_delete_bulk', 'metadata_update_bulk'])
   via.d.on_event(event, 'star', touched);
 
 async function save() {
@@ -635,18 +718,34 @@ async function save() {
   while (changed.size) {
     const vid = changed.values().next().value;
     changed.delete(vid);
-    const metadata = Object.fromEntries(Object.entries(via.d.store.metadata).filter(([, m]) => String(m.vid) === vid));
+    // send only what changed here, so stars added on another device stay
+    const now = regions(vid), old = onDisk[vid] || {};
+    const metadata = Object.fromEntries(Object.keys(now).filter(mid => now[mid] !== old[mid]).map(mid => [mid, JSON.parse(now[mid])]));
+    const body = JSON.stringify({ vid, metadata, deleted: Object.keys(old).filter(mid => !(mid in now)) });
     try {
-      const reply = await fetch('save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ vid, metadata }) });
+      const reply = await fetch('save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
       if (!reply.ok) throw new Error(await reply.text());
+      onDisk[vid] = now;
     } catch (e) {
+      if (!keeps) break;
       changed.add(vid);
       show('Not saved, retrying', true);
       await new Promise(r => setTimeout(r, 4000));
     }
   }
   saving = false;
-  show('Saved');
+  if (keeps) show('Saved');
+}
+function projectReady() {
+  keeps = true;
+  for (const vid of via.d.store.project.vid_list) onDisk[vid] = regions(vid);
+  listImages(); refresh(); show('Saved');
+  via.d.on_event('project_loaded', 'star', () => {
+    keeps = false; changed.clear();
+    listImages(); show('Another project is open: not saved to the server', true);
+  });
+  for (const event of ['attribute_add', 'attribute_update', 'attribute_del', 'view_add', 'view_bulk_add', 'view_del'])
+    via.d.on_event(event, 'star', () => say('The server saves stars only, not changes to attributes or the image list.'));
 }
 window.addEventListener('beforeunload', e => { if (changed.size || saving || (session() && session().modified)) e.preventDefault(); });
 
@@ -659,7 +758,7 @@ fetch('encoded/scales.json').then(r => r.json()).then(scales => { arms.scales = 
 fetch('project').then(r => r.ok ? r.json() : Promise.reject()).then(project => {
   served = true;
   return via.d.project_load_json(project);
-}).then(() => { listImages(); refresh(); show('Saved'); }).catch(() => show(served ? 'Project could not be loaded' : 'Opened without server: no point tool', true));
+}).then(projectReady).catch(() => show(served ? 'Project could not be loaded' : 'Opened without server: no point tool', true));
 
 use('plus');
 window.star = { view, session, use, get busy() { return busy; }, get hint() { return hint.textContent; }, get tool() { return tool; } };   // for tests

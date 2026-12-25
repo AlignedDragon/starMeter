@@ -82,7 +82,6 @@ def main() -> None:
     p.add_argument("--size", type=int, default=1024, help="resolution the lines are computed at")
     p.add_argument("--frac", type=float, default=0.10)
     p.add_argument("--min-branch", type=float, default=0, help="also drop arms shorter than this (px)")
-    p.add_argument("--core-radius", type=int, help="no longer used: the core follows from the star")
     p.add_argument("--score-thresh", type=float, default=0.5)
     p.add_argument("--label", default="branch")
     p.add_argument("--pname", default="starmeter branch lines")

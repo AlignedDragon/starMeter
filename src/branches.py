@@ -76,8 +76,8 @@ def measure(mask: np.ndarray) -> dict | None:
     """Core and arms in pixels of `mask`, as (x, y); None for an empty mask.
 
     {"center", "radius", "arms": [{"base", "tip", "length", "width", "reach", "angle",
-    "gap", "cut", "flag"}]}: `angle` is the direction in degrees, `gap` the angle to the next
-    arm, `cut` marks arms that end at the image border, `flag` says why a length is doubtful
+    "gap", "flag"}]}: `angle` is the direction in degrees, `gap` the angle to the next
+    arm, `flag` says why a length is doubtful
     ("" if nothing does). Arms are sorted by angle.
     """
     mask = np.asarray(mask) > 0
@@ -90,6 +90,8 @@ def measure(mask: np.ndarray) -> dict | None:
     if scale < 1:
         size = [max(1, round(s * scale)) for s in crop.shape[::-1]]
         crop = (cv2.resize(crop * 255, size, interpolation=cv2.INTER_AREA) > 127).astype(np.uint8)
+    if not crop.any():                                  # too thin to survive the reduction
+        return None
     m = np.pad(crop, 1)
     n, labels, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
     small = [k for k in range(1, n) if stats[k, cv2.CC_STAT_AREA] < MIN_PIECE * m.sum()]
@@ -125,7 +127,6 @@ def measure(mask: np.ndarray) -> dict | None:
         for (y, x), h in zip(path, half):
             cv2.circle(cover, (int(x), int(y)), int(np.ceil(h)), 1, -1)
         known = known | (m & (cover > 0))
-        known[tip] = True
         line = to_outline(path.astype(float), np.median(half), m)
         length = np.linalg.norm(np.diff(line, axis=0), axis=1).sum()
         width = 2 * np.median(half[len(half) // 5: max(len(half) * 4 // 5, 1)]) - 0.5
@@ -155,7 +156,7 @@ def measure(mask: np.ndarray) -> dict | None:
         cut = min(tx, ty) < 2 or tx > mask.shape[1] - 3 or ty > mask.shape[0] - 3
         result.append(dict(base=base, tip=tip, length=float(np.hypot(tx - bx, ty - by)), width=float(width / scale),
                            reach=float(np.hypot(tx - middle_x, ty - middle_y)),
-                           angle=float(np.degrees(np.arctan2(ty - by, tx - bx)) % 360), cut=bool(cut),
+                           angle=float(np.degrees(np.arctan2(ty - by, tx - bx)) % 360),
                            flag="cut" if cut else flag))
     result.sort(key=lambda a: a["angle"])
     for a, b in zip(result, result[1:] + result[:1]):

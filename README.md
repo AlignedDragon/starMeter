@@ -71,7 +71,8 @@ Tap a star to open it, fix it, press **Done**. A star without an outline can sim
 
 **Hide masks** (or `H`) hides every mask, **Lengths** shows branch lengths, measured straight from the core's edge to the tip (in nm if the scale bar could be read, else in image pixels; doubtful ones are orange with a "?"), and **All tools** brings back VIA's own icons.
 The project file is created if it does not exist; to start from predicted masks, make it with `utils/predictions_to_via.py`.
-Changes are saved into the project file straight away, and a backup is made at every start. Use `--lan` only on a network you trust: the traffic is not encrypted.
+Changes are saved into the project file straight away, and a backup is made at every start. Two devices can work on the same images: each saves only the stars it changed, but sees the other's after a reload. Changes to attributes or the image list are not saved to the server's file.
+Use `--lan` only on a network you trust: the traffic is not encrypted.
 
 `src/branches.py` measures the arms of a mask; `utils/branch_length.py` writes them to a CSV, with the reason in the column `doubtful` (`cut` by the image border, `bent`, `short`, or an unclear `base`).
 

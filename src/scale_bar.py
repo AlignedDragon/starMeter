@@ -22,7 +22,6 @@ BAND = 0.15                  # bottom part of the image searched for the bar
 WHITE, BLACK = 250, 40       # grey levels of the overlay
 GLYPHS = {"0": "3c6642c3c38181c3c342663c", "1": "030f3fe30303030303030303",     # 8 x 12 bitmaps
           "n": "9cfec3c3c3c3c3c3c3c3c3c3", "m": "b6ff99998981818181818181"}
-UNITS = {"nm": 1.0}
 
 
 def framed(white: np.ndarray, dark: np.ndarray, box, least: float = 0.5) -> bool:
@@ -33,16 +32,12 @@ def framed(white: np.ndarray, dark: np.ndarray, box, least: float = 0.5) -> bool
     return dark[area][ring].mean() > least
 
 
-def bitmap(part: np.ndarray) -> str:
-    small = cv2.resize(part * 255, (8, 12), interpolation=cv2.INTER_AREA) > 127
-    return np.packbits(small).tobytes().hex()
-
-
 def char(part: np.ndarray) -> str:
     """The stored character that differs from `part` in under 10% of the bitmap, else '?'."""
-    bits = np.unpackbits(np.frombuffer(bytes.fromhex(bitmap(part)), np.uint8))
+    bits = cv2.resize(part * 255, (8, 12), interpolation=cv2.INTER_AREA).ravel() > 127
     for name, code in GLYPHS.items():
-        if np.count_nonzero(bits != np.unpackbits(np.frombuffer(bytes.fromhex(code), np.uint8))) < 10:
+        stored = np.unpackbits(np.frombuffer(bytes.fromhex(code), np.uint8))
+        if np.count_nonzero(bits != stored) < 10:
             return name
     return "?"
 
@@ -70,9 +65,9 @@ def read(grey: np.ndarray) -> dict:
         label += char(white[y:y + h, x:x + w]) if framed(white, dark, (x, y, w, h)) else "?"
         last = x + w
     number, _, unit = label.partition(" ")
-    if not number.isdigit() or number[0] == "0" or unit not in UNITS:
+    if not number.isdigit() or number[0] == "0" or unit != "nm":
         return dict(nm_per_px=None, bar_px=bw, label=label, reason="label not read")
-    return dict(nm_per_px=int(number) * UNITS[unit] / bw, bar_px=bw, label=label, reason="")
+    return dict(nm_per_px=int(number) / bw, bar_px=bw, label=label, reason="")
 
 
 def read_file(path: Path) -> dict:

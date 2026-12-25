@@ -1,10 +1,11 @@
 """Measure nanostar arms: length, width, direction and the angle to the next arm.
 
 The method is in src/branches.py. Each arm is one straight line in its star's color, from the
-edge of the core (circle: its largest inscribed disk) to the tip. Lengths are in pixels of the --size square, as before; the CSV also gives them in
-nm when the scale bar of the image can be read (src/scale_bar.py), and the straight distance
-from the core's centre to each tip, which does not depend on where the core ends. The column
-"doubtful" says why a length may be wrong (cut, bent, short or base; see src/branches.py).
+edge of the core (circle: its largest inscribed disk) to the tip. Lengths are in pixels of the
+--size square; the CSV also gives them in nm when the scale bar of the image can be read
+(src/scale_bar.py), and the straight distance from the core's centre to each tip, which does
+not depend on where the core ends. The column "doubtful" says why a length may be wrong
+(cut, bent, short or base; see src/branches.py).
 
 Crop matches src/dataset.py::crop_scale_bar so polygons line up after scaling.
 
@@ -19,6 +20,8 @@ import argparse
 import csv as _csv
 import json
 import sys
+from concurrent.futures import ProcessPoolExecutor
+from itertools import repeat
 from pathlib import Path
 
 import cv2
@@ -52,6 +55,8 @@ def render(img_path: Path, anns: list[dict], size: int, frac: float, thickness: 
             continue
         col = color_for(i)
         star = measure(m)
+        if star is None:
+            continue
         x, y = star["center"]
         cv2.circle(base, (round(x), round(y)), round(star["radius"]), col, 1, cv2.LINE_AA)
         for arm in star["arms"]:
@@ -59,12 +64,19 @@ def render(img_path: Path, anns: list[dict], size: int, frac: float, thickness: 
                 continue
             cv2.line(base, *(tuple(round(v) for v in arm[k]) for k in ("base", "tip")), col, thickness)
             rows.append((i, *(round(arm[k], 1) for k in ("length", "width", "angle", "gap")),
-                         round(star["radius"], 1), int(arm["cut"]), round(arm["reach"], 1),
+                         round(star["radius"], 1), int(arm["flag"] == "cut"), round(arm["reach"], 1),
                          *((round(nm, 4), round(arm["length"] * nm, 1)) if nm else ("", "")), arm["flag"]))
             if labels:
                 cv2.putText(base, str(round(arm["length"])), tuple(round(v) for v in arm["tip"]),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.4, col, 1, cv2.LINE_AA)
     return Image.fromarray(base), rows
+
+
+def process(im: dict, anns: list[dict], args: argparse.Namespace) -> list[tuple]:
+    out, rows = render(args.images_dir / im["file_name"], anns, args.size, args.frac, args.thickness,
+                       args.min_area, args.dim, args.min_branch, args.labels)
+    out.save(args.out / im["file_name"], quality=88)
+    return [(im["file_name"], *row) for row in rows]
 
 
 def main() -> None:
@@ -78,12 +90,12 @@ def main() -> None:
     p.add_argument("--min-area", type=int, default=16)
     p.add_argument("--dim", type=float, default=0.85)
     p.add_argument("--min-branch", type=float, default=0, help="also drop arms shorter than this (px)")
-    p.add_argument("--core-radius", type=int, help="no longer used: the core follows from the star")
     p.add_argument("--labels", action="store_true", help="print each branch length")
     p.add_argument("--csv", type=Path, help="also write per-branch lengths to this CSV")
     p.add_argument("--num", type=int, default=8)
     p.add_argument("--image", type=str)
     p.add_argument("--all", action="store_true")
+    p.add_argument("--workers", type=int, default=4)
     args = p.parse_args()
 
     coco = json.loads(args.coco.read_text())
@@ -98,16 +110,10 @@ def main() -> None:
         images = images[: args.num]
 
     args.out.mkdir(parents=True, exist_ok=True)
-    csv_rows, n = [], 0
-    for im in images:
-        src = args.images_dir / im["file_name"]
-        if not src.exists():
-            continue
-        out, rows = render(src, by_img.get(im["id"], []), args.size, args.frac, args.thickness,
-                           args.min_area, args.dim, args.min_branch, args.labels)
-        out.save(args.out / im["file_name"], quality=88)
-        csv_rows += [(im["file_name"], *row) for row in rows]
-        n += 1
+    images = [im for im in images if (args.images_dir / im["file_name"]).exists()]
+    anns = [by_img.get(im["id"], []) for im in images]
+    with ProcessPoolExecutor(args.workers) as pool:
+        csv_rows = [row for rows in pool.map(process, images, anns, repeat(args)) for row in rows]
 
     if args.csv:
         with args.csv.open("w", newline="") as f:
@@ -117,7 +123,7 @@ def main() -> None:
                         "branch_length_nm", "doubtful"])
             w.writerows(csv_rows)
         print(f"wrote {len(csv_rows)} branch measurements -> {args.csv}")
-    print(f"wrote {n} branch-length overlays -> {args.out}")
+    print(f"wrote {len(images)} branch-length overlays -> {args.out}")
 
 
 if __name__ == "__main__":
