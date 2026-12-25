@@ -1,6 +1,6 @@
-"""End-to-end Mask2Former inference: image → downscaled M2F → COCO predictions.
+"""Find the stars of every image with a SAM 3 or Mask2Former checkpoint -> COCO predictions.
 
-The full 4096² image is run through Mask2Former in one pass (nanostars are few
+The full 4096² image is run through the model in one pass (nanostars are few
 and large, so no tiling is needed); the processor downscales it to ~`size`.
 Predicted masks come back in the source frame's coordinates. Training crops out
 the burned-in scale bar (see m2f_dataset.py), but inference runs on the whole
@@ -17,9 +17,23 @@ import numpy as np
 import torch
 from PIL import Image
 from tqdm import tqdm
-from transformers import Mask2FormerForUniversalSegmentation, Mask2FormerImageProcessor
+from transformers import AutoConfig, Mask2FormerForUniversalSegmentation, Mask2FormerImageProcessor
+
+from sam3_model import ImageProcessor, Sam3Stars
 
 REPO = Path(__file__).resolve().parents[1]
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
+
+
+def load(ckpt, size):
+    """Model and image processor of a Mask2Former or SAM 3 checkpoint."""
+    if AutoConfig.from_pretrained(ckpt).model_type.startswith("sam3"):
+        model = Sam3Stars(ckpt)
+        return model.to(DEVICE).eval(), ImageProcessor(model)
+    processor = Mask2FormerImageProcessor.from_pretrained(ckpt)
+    processor.size = {"height": size, "width": size}
+    return Mask2FormerForUniversalSegmentation.from_pretrained(ckpt).to(DEVICE).eval(), processor
 
 
 def mask_to_polygons(mask: np.ndarray) -> tuple[list[list[float]], list[float], float]:
@@ -76,12 +90,13 @@ def overlapping_instances(out, size, score_thresh, mask_thresh=0.5):
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--ckpt", type=Path, default=REPO / "checkpoints/mask2former-nanostar")
-    ap.add_argument("--input-json", type=Path, default=REPO / "data/annotations/valid.json")
+    ap.add_argument("--ckpt", type=Path, default=REPO / "models/final/detector",
+                    help="SAM 3 or Mask2Former checkpoint folder")
+    ap.add_argument("--input-json", type=Path, help="COCO file listing the images (default: all of --images-dir)")
     ap.add_argument("--images-dir", type=Path, default=REPO / "data/images")
     ap.add_argument("--out", type=Path, default=REPO / "data/annotations/predictions_m2f.json")
     ap.add_argument("--size", type=int, default=1024,
-                    help="processor resizes the image so its longest edge is size (no tiling)")
+                    help="input side of Mask2Former; SAM 3 always uses its own")
     ap.add_argument("--score-thresh", type=float, default=0.5)
     ap.add_argument("--min-area", type=int, default=256,
                     help="min mask area in native (full-frame) pixels")
@@ -90,25 +105,24 @@ def main() -> None:
                          "overlapping per-query masks; overlaps are kept by default")
     args = ap.parse_args()
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model, processor = load(args.ckpt, args.size)
+    if args.no_overlap and isinstance(model, Sam3Stars):
+        ap.error("--no-overlap works with Mask2Former only")
 
-    processor = Mask2FormerImageProcessor.from_pretrained(args.ckpt)
-    # Exact square resize (see m2f_train.py: shortest_edge==longest_edge is
-    # rejected for square inputs).
-    processor.size = {"height": args.size, "width": args.size}
-    processor.do_resize = True
-    model = Mask2FormerForUniversalSegmentation.from_pretrained(args.ckpt).to(device).eval()
-
-    with args.input_json.open() as f:
-        coco_in = json.load(f)
+    if args.input_json:
+        coco_in = json.loads(args.input_json.read_text())
+    else:
+        files = sorted(p for p in args.images_dir.iterdir() if p.suffix.lower() in IMAGE_TYPES)
+        coco_in = {"images": [dict(zip(("id", "file_name", "width", "height"), (i, p.name, *Image.open(p).size)))
+                              for i, p in enumerate(files, 1)]}
 
     predictions: list[dict] = []
     ann_id = 1
-    for info in tqdm(coco_in["images"], desc="m2f"):
+    for info in tqdm(coco_in["images"], desc="stars"):
         img = Image.open(args.images_dir / info["file_name"]).convert("RGB")
         W, H = img.size  # full 4096² frame; predictions land in source coords
 
-        enc = processor(images=img, return_tensors="pt").to(device)
+        enc = processor(images=[img], return_tensors="pt").to(DEVICE)
         with torch.no_grad():
             out = model(**enc)
 

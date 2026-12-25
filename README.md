@@ -18,7 +18,36 @@ Image analysis software to automatically estimate dimensions of synthesized nano
  The provided input is TEM (Transmission Electron Microscopy) images (4096 x 4096) in grayscale. The image format is TIF.
 
 
+## Use
+```
+pip install -r requirements.txt
+./starmeter.sh IMAGES OUT
+```
+writes the outlines (`stars.json`), one row per branch with its length in nm (`branches.csv`), pictures with the measured branches (`overlays/`) and a project for the annotator below (`annotator.json`). It takes about 20 s per image on a CPU.
+
+The final models are in `models/final` (not in git; see its README):
+
+| Folder | What it is |
+|---|---|
+| `detector` | SAM 3 adapted with LoRA (rank 64); the default |
+| `clicker` | outlines a star from clicks, for the annotator |
+| `mask2former` | smaller and about four times faster; less precise outlines: `./starmeter.sh IMAGES OUT models/final/mask2former` |
+
 ## Results
+
+As of December 2026, on the 41 held-out images (outlines sharpened with [augment/sharpen_masks.py](augment/sharpen_masks.py)):
+
+| | Mask AP | Stars found | Precision |
+|---|---|---|---|
+| SAM 3 adapted, mean of 3 runs | 0.638 | 91% | 83% |
+| Mask2Former, one run | 0.600 | 93% | 80% |
+
+- Branch lengths are straight lines from the core's edge to the tip. The model finds about 83% of the labelled branches; their lengths differ by 1 nm (3%) in the median. They have not been compared with hand measurements.
+- 13 of the 41 held-out images show part of a field that is also in a training image (the split was random): 11, 43, 59, 77, 85, 154, 192, 240, 286, 314, 358, 393 and 396. On the other 28, the APs are 0.687 and 0.660. Split by field next time.
+- Training on composite images first ([augment/compose.py](augment/compose.py)) gave no gain over three runs.
+
+### Earlier
+
 
 As of June 2026, the segmentation stack has moved from Detectron2 to a transformer-based **Mask2Former** (Swin-Tiny) instance-segmentation model built on HuggingFace `transformers`, with end-to-end training ([src/m2f_train.py](src/m2f_train.py)) and full-frame 4096² inference ([src/m2f_pipeline.py](src/m2f_pipeline.py)). Highlights of the work done since:
 
@@ -52,10 +81,10 @@ As of April 2024, the segmentation and quantitative analysis of nanostars not ov
 
 1. Encode new images before annotating (a GPU helps; about 20 s per image on CPU), so that the tablet only runs the small decoder. Images already encoded are skipped:
    ```
-   python annotator/encode.py --ckpt <SAM 3 checkpoint> --images-dir new_images --out new_encoded
+   python annotator/encode.py --ckpt models/final/clicker --images-dir new_images --out new_encoded
    ```
-2. Add the browser runtime: `npm install onnxruntime-web`, then copy `ort.wasm.min.js`, `ort-wasm-simd-threaded.mjs` and `ort-wasm-simd-threaded.wasm` from its `dist/` into `new_encoded/ort/`.
-3. Start it on a laptop (needs only Python) and open the printed address; leave out `--lan` if no tablet is used:
+   `clicker` already contains the decoder and the browser runtime. For another detector, make a new one with `--ckpt DETECTOR --save-clicker DIR` (needs `pip install onnx`) and add the files `ort.wasm.min.js`, `ort-wasm-simd-threaded.mjs` and `ort-wasm-simd-threaded.wasm` of the npm package `onnxruntime-web` in `DIR/ort/`.
+2. Start it on a laptop (needs only Python) and open the printed address; leave out `--lan` if no tablet is used:
    ```
    python annotator/serve.py --project new_annotations.json --images new_images --encoded new_encoded --lan
    ```

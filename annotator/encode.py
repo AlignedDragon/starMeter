@@ -1,9 +1,12 @@
 """Prepare the annotator's click tool: encode every image once and export the click decoder.
 
-The browser then only runs the small decoder. SAM 3's released click ("tracker") model is
-combined with the image backbone of our fine-tuned checkpoint.
+The browser then only runs the small decoder. The click model is SAM 3's released click
+("tracker") model with the image backbone of our fine-tuned detector.
 
-  python annotator/encode.py --ckpt models/2026-12-24/seeds_real_3 --images-dir data/trainable --out data/encoded
+  python annotator/encode.py --ckpt models/final/clicker --images-dir data/trainable --out data/encoded
+
+--ckpt also takes a detector checkpoint: the released SAM 3 is then downloaded and combined
+with it (needs the package onnx), and --save-clicker keeps the result.
 
 Writes <out>/decoder.onnx and one <image name>.bin per image: 352 float32 channel scales,
 then the 32x288x288, 64x144x144 and 256x72x72 feature maps as int8. Existing files are kept.
@@ -13,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -21,7 +25,7 @@ import torch
 from PIL import Image
 from safetensors import safe_open
 from torch import nn
-from transformers import Sam3Processor, Sam3TrackerModel
+from transformers import AutoConfig, Sam3Processor, Sam3TrackerModel
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from scale_bar import read_file
@@ -31,6 +35,8 @@ BACKBONE = "vision_encoder.backbone."
 
 
 def load_tracker(ckpt: Path) -> Sam3TrackerModel:
+    if AutoConfig.from_pretrained(ckpt).model_type == "sam3_tracker":
+        return Sam3TrackerModel.from_pretrained(ckpt, dtype=torch.float32).eval()
     model, info = Sam3TrackerModel.from_pretrained("facebook/sam3", output_loading_info=True, dtype=torch.float32)
     assert not info["missing_keys"] and not info["mismatched_keys"], info
     with safe_open(ckpt / "model.safetensors", "pt") as f:
@@ -86,6 +92,7 @@ def main() -> None:
     ap.add_argument("--ckpt", type=Path, required=True)
     ap.add_argument("--images-dir", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--save-clicker", type=Path, help="also save the click model in this folder")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
@@ -97,13 +104,18 @@ def main() -> None:
         scales.update((p.name, scale["nm_per_px"]) for p, scale in zip(new, pool.map(read_file, new)))
     scales_file.write_text(json.dumps(scales))
 
-    tracker = load_tracker(args.ckpt)
+    tracker, processor = load_tracker(args.ckpt), Sam3Processor.from_pretrained(args.ckpt)
+    if args.save_clicker:
+        tracker.save_pretrained(args.save_clicker)
+        processor.save_pretrained(args.save_clicker)
+    if (args.ckpt / "ort").exists():                    # the browser's runtime
+        shutil.copytree(args.ckpt / "ort", args.out / "ort", dirs_exist_ok=True)
     if not (args.out / "decoder.onnx").exists():
-        export(tracker, args.out / "decoder.part")
-        (args.out / "decoder.part").rename(args.out / "decoder.onnx")
+        ready, part = args.ckpt / "decoder.onnx", args.out / "decoder.part"
+        shutil.copy(ready, part) if ready.exists() else export(tracker, part)
+        part.rename(args.out / "decoder.onnx")
     device = "cuda" if torch.cuda.is_available() else "cpu"
     tracker.to(device)
-    processor = Sam3Processor.from_pretrained("facebook/sam3")
     size = {"height": SIZE, "width": SIZE}
     for path in images:
         out = args.out / f"{path.name}.bin"

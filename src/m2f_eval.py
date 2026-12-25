@@ -17,13 +17,10 @@ import cv2
 import numpy as np
 import torch
 from PIL import Image
-from transformers import AutoConfig, Mask2FormerForUniversalSegmentation, Mask2FormerImageProcessor
 
 from m2f_dataset import BAR_FREE_CROPS
-from m2f_pipeline import overlapping_instances
-from sam3_model import ImageProcessor, Sam3Stars
+from m2f_pipeline import DEVICE, load, overlapping_instances
 
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 SIDE = BAR_FREE_CROPS[0][2]
 RES = SIDE // 4                             # masks are compared at this resolution
 IOUS = np.arange(0.5, 0.96, 0.05)
@@ -40,7 +37,7 @@ def truth(anns):
             cv2.fillPoly(m, [np.round(np.reshape(poly, (-1, 2)) * RES / SIDE).astype(np.int32)], 1)
         if m.sum() >= MIN_PIXELS:
             masks.append(m.ravel() > 0)
-    masks = np.array(masks).reshape(-1, RES * RES)
+    masks = np.array(masks, bool).reshape(-1, RES * RES)
     shared = ((masks.sum(0) > 1) & masks).sum(1) / np.maximum(masks.sum(1), 1)
     return masks, shared > CROSSING
 
@@ -55,16 +52,6 @@ def match(iou, threshold):
         if ok:
             free[best] = False
     return np.array(out, int)
-
-
-def load(ckpt, size):
-    """Model and image processor of a Mask2Former or SAM 3 checkpoint."""
-    if AutoConfig.from_pretrained(ckpt).model_type.startswith("sam3"):
-        model = Sam3Stars(ckpt)
-        return model.to(DEVICE).eval(), ImageProcessor(model)
-    processor = Mask2FormerImageProcessor.from_pretrained(ckpt)
-    processor.size = {"height": size, "width": size}
-    return Mask2FormerForUniversalSegmentation.from_pretrained(ckpt).to(DEVICE).eval(), processor
 
 
 @torch.inference_mode()
