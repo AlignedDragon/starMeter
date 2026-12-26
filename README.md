@@ -40,10 +40,10 @@ As of December 2026, on the 41 held-out images (outlines sharpened with [augment
 | | Mask AP | Stars found | Precision |
 |---|---|---|---|
 | SAM 3 adapted, mean of 3 runs | 0.638 | 91% | 83% |
-| Mask2Former, one run | 0.600 | 93% | 80% |
+| Mask2Former, mean of 3 runs | 0.606 | 92% | 80% |
 
 - Branch lengths are straight lines from the core's edge to the tip. The model finds about 82% of the labelled branches; their lengths differ by 1 nm (3%) in the median. They have not been compared with hand measurements.
-- 13 of the 41 held-out images show part of a field that is also in a training image (the split was random): 11, 43, 59, 77, 85, 154, 192, 240, 286, 314, 358, 393 and 396. On the other 28, the APs are 0.687 and 0.660. Split by field next time.
+- 13 of the 41 held-out images show part of a field that is also in a training image (the split was random): 11, 43, 59, 77, 85, 154, 192, 240, 286, 314, 358, 393 and 396. On the other 28, the APs are 0.687 and 0.666. Split by field next time.
 - Training on composite images first ([augment/compose.py](augment/compose.py)) gave no gain over three runs.
 
 ### Earlier
