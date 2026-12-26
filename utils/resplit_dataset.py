@@ -2,7 +2,7 @@
 
 The repo keeps annotations in a single editable VIA3 project
 (``data/all_annotations_via.json``) and treats the COCO jsons as *derived*
-products -- same philosophy as utils/prepare_sam3_dataset.py. This script reads
+products. This script reads
 that master project (every annotated image, one polygon per instance) and emits:
 
     data/annotations/train.json   -- COCO, training split (with annotations)
@@ -11,35 +11,74 @@ that master project (every annotated image, one polygon per instance) and emits:
 The split is a seeded shuffle over all images, so it is deterministic and
 re-runnable: same master + same seed/fraction => byte-identical splits.
 
-How the master was assembled
-----------------------------
-``data/all_annotations_via.json`` was built by merging the 300 originally
-labelled images (old ``train.json``) with images 100-206, which were labelled
-later in VIA and folded back in. See ``--merge`` below to rebuild the master
-from an existing COCO file plus a fresh VIA export.
+Any other VIA3 project, such as one corrected in annotator/, can be given with --via.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 from pathlib import Path
 
 from PIL import Image
-
-# Reuse the canonical VIA<->COCO helpers so geometry handling stays consistent.
-from prepare_sam3_dataset import CATEGORY, polygon_bbox_area, via_xy_to_polygons
-from predictions_to_via import build_via3
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = REPO_ROOT / "data"
 ANN_DIR = DATA_DIR / "annotations"
 IMAGES_DIR = DATA_DIR / "images"
 MASTER_VIA = DATA_DIR / "all_annotations_via.json"
+CATEGORY = {"id": 1, "name": "nanostar", "supercategory": "particle"}
 
 
 def _img_num(fname: str) -> int:
     return int(fname.split(".")[0])
+
+
+def via_xy_to_polygons(xy: list[float]) -> list[list[float]]:
+    """Return a list of flat [x1,y1,x2,y2,...] polygons for a VIA region."""
+    if not xy:
+        return []
+    shape = int(xy[0])
+    coords = xy[1:]
+    if shape in (7, 4):  # polygon, polyline
+        if len(coords) < 6:
+            return []
+        return [[float(c) for c in coords]]
+    if shape == 2 and len(coords) >= 4:  # rect: x,y,w,h
+        x, y, w, h = coords[:4]
+        return [[x, y, x + w, y, x + w, y + h, x, y + h]]
+    if shape == 5 and len(coords) >= 3:  # circle: cx,cy,r
+        cx, cy, r = coords[:3]
+        n = 32
+        return [[
+            v
+            for i in range(n)
+            for v in (cx + r * math.cos(2 * math.pi * i / n), cy + r * math.sin(2 * math.pi * i / n))
+        ]]
+    if shape == 3 and len(coords) >= 4:  # ellipse: cx,cy,rx,ry
+        cx, cy, rx, ry = coords[:4]
+        n = 32
+        return [[
+            v
+            for i in range(n)
+            for v in (cx + rx * math.cos(2 * math.pi * i / n), cy + ry * math.sin(2 * math.pi * i / n))
+        ]]
+    return []
+
+
+def polygon_bbox_area(poly: list[float]) -> tuple[list[float], float]:
+    xs = poly[0::2]
+    ys = poly[1::2]
+    x0, x1 = min(xs), max(xs)
+    y0, y1 = min(ys), max(ys)
+    bbox = [x0, y0, x1 - x0, y1 - y0]
+    # Shoelace
+    area = 0.0
+    for i in range(len(xs)):
+        j = (i + 1) % len(xs)
+        area += xs[i] * ys[j] - xs[j] * ys[i]
+    return bbox, abs(area) / 2.0
 
 
 def via_polygons_by_fname(via_path: Path) -> dict[str, list[list[float]]]:
@@ -82,35 +121,6 @@ def build_coco(fnames: list[str], polys_by_fname: dict[str, list[list[float]]],
     return coco
 
 
-def merge_master(coco_path: Path, via_path: Path, out: Path) -> None:
-    """One-time migration: fold an existing COCO json and a fresh VIA export into
-    a single master VIA3 project over all images, brush-ready."""
-    coco = json.loads(coco_path.read_text())
-    by_id = {im["id"]: im["file_name"] for im in coco["images"]}
-    polys: dict[str, list[list[float]]] = {im["file_name"]: [] for im in coco["images"]}
-    for a in coco["annotations"]:
-        polys[by_id[a["image_id"]]].extend(a["segmentation"])
-
-    for fname, ps in via_polygons_by_fname(via_path).items():
-        if fname in polys and polys[fname]:
-            raise SystemExit(f"{fname} is in both COCO and VIA; refusing to merge")
-        polys.setdefault(fname, []).extend(ps)
-
-    fnames = sorted(polys, key=_img_num)
-    images = [{"id": i, "file_name": f} for i, f in enumerate(fnames, start=1)]
-    anns_by_img = {
-        i: [{"segmentation": [p]} for p in polys[f]]
-        for i, f in enumerate(fnames, start=1)
-    }
-    # No loc_prefix / absolute paths: files stay local (loc=1) so the project is
-    # portable -- open it in VIA anywhere and point it at the image folder.
-    via, _ = build_via3(images, anns_by_img, score_thresh=0.0, label=CATEGORY["name"],
-                        pname="starMeter all annotations (brush-ready)")
-    out.write_text(json.dumps(via))
-    print(f"merged {len(fnames)} images, "
-          f"{sum(len(v) for v in polys.values())} regions -> {out}")
-
-
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--via", type=Path, default=MASTER_VIA,
@@ -121,14 +131,7 @@ def main() -> None:
     p.add_argument("--valid-frac", type=float, default=0.10,
                    help="fraction of images held out for validation")
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--merge", nargs=2, metavar=("COCO", "VIA"), type=Path,
-                   help="rebuild the master VIA (--via) by merging an existing COCO json "
-                        "with a fresh VIA export, then exit")
     args = p.parse_args()
-
-    if args.merge:
-        merge_master(args.merge[0], args.merge[1], args.via)
-        return
 
     polys_by_fname = via_polygons_by_fname(args.via)
 

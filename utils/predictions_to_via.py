@@ -4,17 +4,17 @@ Workflow to grow the training set cheaply (correct, don't draw from scratch):
 
     1. run inference  ->  predictions json (src/m2f_pipeline.py)
     2. this script     ->  a VIA3 project json
-    3. open it in the VGG Image Annotator (VIA3), add the image folder, CORRECT the
-       predicted polygons (fix branches, delete false positives, add misses)
-    4. export the VIA project, then prepare_sam3_dataset.py converts it back to COCO
-       and you retrain with the larger train.json.
+    3. open it with annotator/serve.py and CORRECT the predicted polygons
+       (fix branches, delete false positives, add misses)
+    4. utils/resplit_dataset.py --via converts the project back to COCO train and
+       valid files, and you retrain with the larger train.json.
 
 Output schema matches the VIA3 projects this repo already ingests
 (`file` / `view` / `metadata`, polygons as `xy = [7, x1, y1, x2, y2, ...]`), so
-utils/prepare_sam3_dataset.py::load_via reads it unchanged.
+utils/resplit_dataset.py reads it unchanged.
 
 Coordinates: predictions are in the bar-free cropped frame, which shares the
-source image's top-left origin (see crop_scale_bar), so the polygons drop straight
+source image's top-left origin, so the polygons drop straight
 onto the full 4096² image in VIA with no transform — they just don't extend into
 the trimmed bottom/right band (which is correct; that band is ignored in training).
 """
@@ -123,8 +123,7 @@ def main() -> None:
     args.out.write_text(json.dumps(via))
     print(f"{len(coco['images'])} images, {kept} predicted regions (score>={args.score_thresh}) "
           f"-> {args.out}")
-    print("Open in VIA3 (https://www.robots.ox.ac.uk/~vgg/software/via/), add the image "
-          "folder, correct the polygons, then re-export and run prepare_sam3_dataset.py.")
+    print("Correct it with annotator/serve.py; utils/resplit_dataset.py turns it into training data.")
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 
 BAR_NM = 100          # length of the burned-in scale bar
-BAR_FRAC = 0.10       # bottom band holding the bar, as in src/dataset.py
+BAR_FRAC = 0.10       # bottom band holding the bar
 GAP = 12              # px of clear background a star needs to count as isolated
 PAD = 40              # px kept around a cutout
 BORDER = 40           # px a cutout must stay away from the border and the scale bar

@@ -35,16 +35,23 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageDraw
 from torch.utils.data import Dataset
-
-from dataset import polygons_to_mask
 
 # Two script-free square crops for 4096² frames. The scale-bar bbox is
 # ≈ (46, 3804, 900, 4049); A's bottom edge sits above its top, B's left edge at
 # its right, so neither contains any burned-in text. (x0, y0, x1, y1).
 BAR_FREE_CROPS = ((0, 0, 3800, 3800), (900, 900, 4096, 4096))
 COMPOSITE_CROPS = ((0, 0, 3800, 3800), (604, 604, 3800, 3800))
+
+
+def polygons_to_mask(polygons: list[list[float]], h: int, w: int) -> np.ndarray:
+    m = Image.new("L", (w, h), 0)
+    d = ImageDraw.Draw(m)
+    for poly in polygons:
+        if len(poly) >= 6:
+            d.polygon([(poly[i], poly[i + 1]) for i in range(0, len(poly), 2)], fill=1)
+    return np.asarray(m, dtype=np.uint8)
 
 
 def _crop_polys(seg: list[list[float]], x0: int, y0: int) -> list[list[float]]:
@@ -118,7 +125,6 @@ class Mask2FormerDataset(Dataset):
         size: int = 1024,
         samples_per_epoch: int | None = None,
         min_pixels: int = 256,
-        dn_lambda: float = 0.0,
     ):
         with Path(coco_json).open() as f:
             coco = json.load(f)
@@ -128,10 +134,6 @@ class Mask2FormerDataset(Dataset):
         self.size = size
         self.min_pixels = min_pixels
         self.samples_per_epoch = samples_per_epoch or len(self.images)
-        # >0 enables mask-denoising targets: a noised copy of every GT mask with
-        # `dn_lambda` of its pixels flipped (see docs/mask_denoising.md). Aligned
-        # 1:1 with the processor's mask_labels / class_labels.
-        self.dn_lambda = dn_lambda
 
         self.anns_by_img: dict[int, list[dict]] = {}
         for a in coco["annotations"]:
@@ -177,29 +179,18 @@ class Mask2FormerDataset(Dataset):
         size = (self.size, self.size)
         masks = np.stack([cv2.resize(m, size, interpolation=cv2.INTER_AREA) for m in masks.astype(np.float32)])
         masks = torch.from_numpy((masks > 0.5).astype(np.float32))
-        out = {
+        return {
             "pixel_values": enc["pixel_values"][0],
             "pixel_mask": enc["pixel_mask"][0],
             "mask_labels": masks,
             "class_labels": torch.zeros(len(masks), dtype=torch.long),  # 0 = nanostar
         }
-        if self.dn_lambda > 0:
-            # Noise the SAME masks the loss uses, so the noised copy stays aligned
-            # with mask_labels / class_labels in order and resolution. XOR flips
-            # ~dn_lambda of pixels in both directions.
-            gt = out["mask_labels"] > 0.5
-            flip = torch.rand_like(out["mask_labels"]) < self.dn_lambda
-            out["dn_masks"] = (gt ^ flip).float()
-        return out
 
 
 def m2f_collate(batch: list[dict]) -> dict:
-    out = {
+    return {
         "pixel_values": torch.stack([b["pixel_values"] for b in batch]),
         "pixel_mask": torch.stack([b["pixel_mask"] for b in batch]),
         "mask_labels": [b["mask_labels"] for b in batch],
         "class_labels": [b["class_labels"] for b in batch],
     }
-    if "dn_masks" in batch[0]:
-        out["dn_masks"] = [b["dn_masks"] for b in batch]
-    return out

@@ -7,7 +7,7 @@ edge of the core (circle: its largest inscribed disk) to the tip. Lengths are in
 not depend on where the core ends. The column "doubtful" says why a length may be wrong
 (cut, bent, short or base; see src/branches.py).
 
-Crop matches src/dataset.py::crop_scale_bar so polygons line up after scaling.
+Only the top-left square without the scale bar is measured.
 
 Examples:
     python utils/branch_length.py --all --csv lengths.csv
@@ -17,6 +17,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import colorsys
 import csv as _csv
 import json
 import sys
@@ -31,9 +32,24 @@ from PIL import Image
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
-from branch_lines import color_for, instance_mask   # reuse helpers
 from branches import measure
 from scale_bar import read as read_scale
+
+
+def color_for(idx: int) -> tuple[int, int, int]:
+    h = (idx * 0.61803398875) % 1.0
+    r, g, b = colorsys.hsv_to_rgb(h, 0.95, 1.0)
+    return int(r * 255), int(g * 255), int(b * 255)
+
+
+def instance_mask(segmentation: list[list[float]], size: int, sc: float) -> np.ndarray:
+    """Rasterize one instance's polygon(s) into a (size, size) uint8 mask."""
+    m = np.zeros((size, size), np.uint8)
+    for poly in segmentation:
+        pts = (np.array(poly, np.float32).reshape(-1, 2) * sc).round().astype(np.int32)
+        if len(pts) >= 3:
+            cv2.fillPoly(m, [pts], 1)
+    return m
 
 
 def render(img_path: Path, anns: list[dict], size: int, frac: float, thickness: int,

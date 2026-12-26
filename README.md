@@ -46,22 +46,30 @@ As of December 2026, on the 41 held-out images (outlines sharpened with [augment
 - 13 of the 41 held-out images show part of a field that is also in a training image (the split was random): 11, 43, 59, 77, 85, 154, 192, 240, 286, 314, 358, 393 and 396. On the other 28, the APs are 0.687 and 0.666. Split by field next time.
 - Training on composite images first ([augment/compose.py](augment/compose.py)) gave no gain over three runs.
 
-### Earlier
+## Train
+Labels are COCO files. `utils/resplit_dataset.py` makes them from the VIA project of the data set, and `augment/sharpen_masks.py` moves the hand-drawn outlines to the visible edge. The final models were trained in two stages:
+```
+# SAM 3
+python src/sam3_train.py --coco train.json --images-dir IMAGES --lora-rank 64 --decay --epochs 5 --out stage1
+python src/sam3_train.py --coco train.json --images-dir IMAGES --lora-rank 64 --decay --epochs 10 --model stage1 --out detector
+# Mask2Former
+python src/m2f_train.py --coco train.json --images-dir IMAGES --epochs 40 --out stage1
+python src/m2f_train.py --coco train.json --images-dir IMAGES --epochs 10 --decay --model stage1 --out mask2former
+# compare
+python src/m2f_eval.py --ckpt detector mask2former --coco valid.json --images-dir IMAGES --out scores.json
+```
 
+## Code
 
-As of June 2026, the segmentation stack has moved from Detectron2 to a transformer-based **Mask2Former** (Swin-Tiny) instance-segmentation model built on HuggingFace `transformers`, with end-to-end training ([src/m2f_train.py](src/m2f_train.py)) and full-frame 4096² inference ([src/m2f_pipeline.py](src/m2f_pipeline.py)). Highlights of the work done since:
+| | |
+|---|---|
+| `starmeter.sh` | images in, outlines and branch lengths out |
+| `src/` | models, training, scoring, branch measurement (`branches.py`), scale bar |
+| `utils/` | branch table, conversion to and from the annotator's format |
+| `augment/` | sharper labels (`sharpen_masks.py`), composite images (`pick_examples.py`, then `compose.py`) |
+| `annotator/` | correct outlines in the browser |
 
-- **Overlap-aware training.** A training-only **mask-denoising** branch (`Mask2FormerDN`, [src/m2f_denoise.py](src/m2f_denoise.py)) was ported from the reference paper (Mask2Former + denoising, in the spirit of DN-DETR / MP-Former) to better separate touching nanostars; at inference the model stays plain Mask2Former. See [docs/mask_denoising.md](docs/mask_denoising.md). **SAM 3** was also evaluated as an alternative segmenter.
-- **Dataset.** The hand-annotated set grew to **~400 TEM frames** (366 train / 41 val, COCO format). Preprocessing crops out the burned-in scale bar and rotation hints; augmentation uses horizontal flips and every-30° rotations.
-- **Reproducible training.** Self-contained **Kaggle notebooks** ([kaggle/](kaggle/)) train both the plain and denoising variants and report per-epoch validation loss + COCO mask AP each epoch.
-- **Quantitative analysis.** A first **branch-length** measurement ([utils/branch_length.py](utils/branch_length.py)) skeletonizes each mask, removes the central hub where arms meet, then linearizes the remaining arms to measure their lengths.
-- **Human-in-the-loop annotation.** Model predictions are converted back to **VIA** format ([utils/predictions_to_via.py](utils/predictions_to_via.py)) for correction and re-annotation, closing the labeling loop; visualization utilities render segmentations, centroids, and side-by-side comparisons.
-- **Released artifacts.** The trained model is published on Hugging Face: [kalandarX/starMeter-model](https://huggingface.co/kalandarX/starMeter-model).
-
-As of December 2024, segmentation of overlapping nanostars has been successfully completed for cases that are not overly complex, even for the human eye. The next steps involve training with more advanced pre-trained models and larger, augmented datasets. The current results were obtained using Detectron2 with a ResNeXt-101 backbone. Future plans include experimenting with YOLOv8 for instance segmentation and considering the use of an additional U-Net model as an expert to refine the segmentation further.
-
-As of April 2024, the segmentation and quantitative analysis of nanostars not overlapping with each other have been finished. However, when the stars’ branches touch each other, the problem becomes harder as it requires separate segmentation of individual nanostars. The plan is to manually segment pictures with VGG Image Annotator and feed them into a Deep Learning model. There are multiple models being considered - Mask R-CNN, SSD+MobileNetV2, SOLO, YOLAct, and PolarMask.
-
+Older approaches (Detectron2, two-stage SAM, mask denoising, Kaggle notebooks) are in the git history, up to commit `fd24cfb`.
 
 ### Example nanostar TEM image:
 ![image](https://github.com/user-attachments/assets/abfb9a6e-3293-495d-8901-b9cdcb377a72)
@@ -104,9 +112,3 @@ Changes are saved into the project file straight away, and a backup is made at e
 Use `--lan` only on a network you trust: the traffic is not encrypted.
 
 `src/branches.py` measures the arms of a mask; `utils/branch_length.py` writes them to a CSV, with the reason in the column `doubtful` (`cut` by the image border, `bent`, `short`, or an unclear `base`).
-
-### Future work
-- improve data augmentation
-
-
-

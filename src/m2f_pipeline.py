@@ -4,8 +4,7 @@ The full 4096² image is run through the model in one pass (nanostars are few
 and large, so no tiling is needed); the processor downscales it to ~`size`.
 Predicted masks come back in the source frame's coordinates. Training crops out
 the burned-in scale bar (see m2f_dataset.py), but inference runs on the whole
-frame so predictions cover it edge-to-edge. Output is a COCO-format JSON
-readable by utils/visualize_segmentations.py.
+frame so predictions cover it edge-to-edge. Output is a COCO-format JSON.
 """
 from __future__ import annotations
 
